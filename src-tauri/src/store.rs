@@ -1,7 +1,7 @@
 //! Files in the app's data folder: settings, state, and the analytics cache. Writes go to a
 //! temporary file first, so a crash never leaves a half-written file.
 
-use crate::model::{Event, Snapshot};
+use crate::model::{Event, MergedPr, Snapshot};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -50,4 +50,6 @@ pub struct PersistState {
     pub snoozed: BTreeMap<String, Snooze>,
     /// Notifications held during quiet hours.
     pub quiet_queue: Vec<Event>,
+    /// Your PRs merged within the Merged list's window, newest first.
+    pub merged: Vec<MergedPr>,
 }

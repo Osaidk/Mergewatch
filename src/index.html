@@ -196,12 +196,45 @@
       <ul class="pr-list" id="cards"></ul>
     </section>
 
-    <aside class="panel activity" aria-label="Activity">
-      <div class="panel-head">
-        <h2>Activity</h2>
-        <button id="clear-activity" type="button" class="text-btn">Clear</button>
+    <!-- Activity, latest commits, and merged PRs share one scrolling column. Each section collapses. -->
+    <aside class="panel activity side" aria-label="Activity, latest commits, and merged pull requests">
+      <div class="side-scroll" id="side-scroll">
+        <section class="side-section" data-section="activity" aria-labelledby="activity-title">
+          <div class="side-head">
+            <button type="button" class="side-toggle" aria-expanded="true" aria-controls="activity-body">
+              <span class="chev open"></span><h2 id="activity-title">Activity</h2><span class="count" id="activity-count"></span>
+            </button>
+            <button id="clear-activity" type="button" class="text-btn" title="Clear the activity list and Mergewatch notifications in the notification center">Clear</button>
+          </div>
+          <div class="side-body" id="activity-body">
+            <ol id="activity-list" class="activity-list"></ol>
+          </div>
+        </section>
+
+        <section class="side-section" data-section="commits" aria-labelledby="commits-title">
+          <div class="side-head">
+            <button type="button" class="side-toggle" aria-expanded="true" aria-controls="commits-body">
+              <span class="chev open"></span><h2 id="commits-title">Latest commits</h2><span class="count" id="commits-count"></span>
+            </button>
+            <span class="side-note" id="commits-note"></span>
+          </div>
+          <div class="side-body" id="commits-body">
+            <ol id="commit-list" class="side-list"></ol>
+          </div>
+        </section>
+
+        <section class="side-section" data-section="merged" aria-labelledby="merged-title">
+          <div class="side-head">
+            <button type="button" class="side-toggle" aria-expanded="true" aria-controls="merged-body">
+              <span class="chev open"></span><h2 id="merged-title">Merged</h2><span class="count" id="merged-count"></span>
+            </button>
+            <span class="side-note" id="merged-note"></span>
+          </div>
+          <div class="side-body" id="merged-body">
+            <div id="merged-list" class="merged-list"></div>
+          </div>
+        </section>
       </div>
-      <ol id="activity-list" class="activity-list"></ol>
     </aside>
   </main>
 
@@ -257,6 +290,13 @@
             <span class="row-control">
               <span class="with-unit"><input name="staleDays" type="number" min="0" max="60" step="1"><span>days without activity</span></span>
               <small>Set to 0 to turn off. Drafts are never marked stale.</small>
+            </span>
+          </label>
+          <label class="row">
+            <span class="row-label">Keep merged</span>
+            <span class="row-control">
+              <span class="with-unit"><input name="mergedDays" type="number" min="1" max="7" step="1"><span>days in the Merged list</span></span>
+              <small>From 1 to 7 days. Merged pull requests leave the list after this.</small>
             </span>
           </label>
         </section>

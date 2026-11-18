@@ -6,6 +6,23 @@ window and notifies you when someone comments, requests changes, approves, or
 merges. It has the same features and the same window as the Electron app, in a
 much smaller package.
 
+## Side panel
+
+The column next to the PR list scrolls, and each section collapses when you
+select its heading:
+
+- **Activity:** Comments, reviews, and merges on your PRs. **Clear** empties the
+  list and removes Mergewatch's notifications from the notification center.
+- **Latest commits:** The newest commit on each PR in the selected tab, such as
+  **All** or **Your turn**, with its message, author, branch names, and short
+  commit ID. Select a commit to open it on GitHub.
+- **Merged:** Your PRs merged in the last 24 hours, grouped by repository. To keep
+  them for up to 7 days, change **Keep merged** in **Settings**. The app also
+  searches for merges every 15 minutes, so merges that happened while it was
+  closed still appear.
+
+Each section shows 8 entries at first. Select **Show all** to see the rest.
+
 ## How it differs from the Electron app
 
 - **Engine in Rust:** Polling, change detection, notifications, the tray,
@@ -118,6 +135,10 @@ both cases.
 - **`MW_NO_NOTIFY`:** When set to `1`, sends no notifications.
 - **`MW_TEST_NOTIFICATION`:** When set to `1`, sends one notification about
   the first PR shortly after the app starts.
+- **`MW_CLICK`:** Clicks the element with this ID 15 seconds after the window
+  loads, for example `clear-activity`.
+- **`WEBVIEW2_USER_DATA_FOLDER`:** A WebView2 setting, not the app's. Points the
+  web view's data at another folder, so test runs leave the installed app's alone.
 
 ## Project layout
 
@@ -131,6 +152,7 @@ both cases.
 - `src-tauri/src/status.rs`: Your turn, stale, ready to merge, and ask again.
 - `src-tauri/src/notify.rs`: Notifications, including Windows click handling.
 - `src-tauri/src/tray.rs` and `window.rs`: The tray, badges, and window.
+- `src-tauri/src/merged.rs`: The Merged list's window and order.
 - `src-tauri/src/settings.rs`, `store.rs`, `usage.rs`, `quiet.rs`: Settings,
   saved state, the request counter, and quiet hours.
 - `test/`: JavaScript tests for analytics. Rust tests sit next to the code.

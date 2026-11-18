@@ -8,7 +8,7 @@ use crate::notify::Notifier;
 use crate::settings::{self, Settings};
 use crate::store::{self, PersistState, Snooze};
 use crate::time::{iso_from_ms, ms, now_iso, now_ms};
-use crate::{quiet, status, tray, usage, window};
+use crate::{merged, quiet, status, tray, usage, window};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
@@ -26,6 +26,8 @@ const SETTLE_MS: i64 = 20 * 1000;
 /// Never hold an event longer than this, even with clock skew.
 const MAX_HOLD_MS: i64 = 90 * 1000;
 const MAX_QUIET_QUEUE: usize = 200;
+/// How often to search for your merged PRs, to catch merges while the app was closed.
+const MERGED_SEARCH_MS: i64 = 15 * 60 * 1000;
 
 #[derive(Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -47,6 +49,8 @@ pub struct Inner {
     pub failures: u32,
     pub next_poll_at: Option<i64>,
     pub changing: bool,
+    /// When the last merged-PR search ran. 0 makes the next check run it.
+    pub last_merged_search: i64,
     seq: u64,
 }
 
@@ -114,6 +118,7 @@ impl Engine {
                 failures: 0,
                 next_poll_at: None,
                 changing: false,
+                last_merged_search: 0,
                 seq: 0,
             }),
             wake: tokio::sync::Notify::new(),
@@ -148,6 +153,7 @@ impl Engine {
             "unread": i.state.unread,
             "people": i.state.people,
             "snoozed": i.state.snoozed,
+            "merged": merged::prune(i.state.merged.clone(), i.settings.merged_days, now_ms()),
             "usage": usage::summary(),
             "polling": i.polling,
             "nextPollAt": i.next_poll_at,
@@ -252,10 +258,27 @@ impl Engine {
         };
         let computed = diff::compute_events(prev.as_ref(), &prs, &res.viewer, s.ignore_bots);
         let mut fresh = computed.events;
+        let mut found_merged = Vec::new();
+        let mut merged_people = BTreeMap::new();
         if !computed.gone_ids.is_empty() {
             match github::fetch_pr_states(host, &token, &computed.gone_ids).await {
-                Ok(states) => fresh.extend(diff::closed_events(&states, prev.as_ref())),
+                Ok(states) => {
+                    fresh.extend(diff::closed_events(&states, prev.as_ref()));
+                    found_merged.extend(states.iter().filter_map(github::merged_from));
+                }
                 Err(e) => eprintln!("Could not check closed PRs: {e}"),
+            }
+        }
+        // Every 15 minutes, and after the window changes, search for your merged PRs too.
+        let search_due = now - self.lock().last_merged_search >= MERGED_SEARCH_MS;
+        if search_due {
+            match github::fetch_merged(host, &token, &merged::search_since(s.merged_days, now)).await {
+                Ok((list, people)) => {
+                    found_merged.extend(list);
+                    merged_people = people;
+                    self.lock().last_merged_search = now;
+                }
+                Err(e) => eprintln!("Could not search merged PRs: {e}"),
             }
         }
 
@@ -289,6 +312,8 @@ impl Engine {
         // Profile names seen so far, so people show by name even after they leave the list.
         let mut people = if same { i.state.people.clone() } else { BTreeMap::new() };
         people.extend(res.people);
+        people.extend(merged_people);
+        let merged_list = merged::combine(if same { &i.state.merged } else { &[] }, found_merged, s.merged_days, now);
         let snoozed = if same { prune_snoozes(&i.state.snoozed, &open, now) } else { BTreeMap::new() };
         let quiet_queue = if same { i.state.quiet_queue.clone() } else { Vec::new() };
         if !pending.is_empty() {
@@ -304,6 +329,7 @@ impl Engine {
             people,
             snoozed,
             quiet_queue,
+            merged: merged_list,
         };
         self.save_state(&i);
 

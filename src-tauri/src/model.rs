@@ -55,6 +55,12 @@ pub struct Pr {
     pub ci_state: Option<String>,
     pub last_commit_at: Option<String>,
     pub head_oid: Option<String>,
+    /// Branch names: the PR's branch and the branch it merges into.
+    pub head_ref: String,
+    pub base_ref: String,
+    /// The latest commit's first line and author (GitHub login, or the commit's author name).
+    pub last_commit_message: String,
+    pub last_commit_author: String,
     /// MERGEABLE, CONFLICTING, or UNKNOWN.
     pub mergeable: String,
     pub additions: i64,
@@ -118,6 +124,21 @@ impl Event {
             self.counts.clone()
         }
     }
+}
+
+/// A merged PR, for the Merged list in the side panel.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MergedPr {
+    pub id: String,
+    pub repo: String,
+    pub number: i64,
+    pub title: String,
+    pub url: String,
+    pub merged_at: String,
+    pub merged_by: Option<String>,
+    pub head_ref: String,
+    pub base_ref: String,
 }
 
 /// What the app already saw on a PR, to tell new activity from old.

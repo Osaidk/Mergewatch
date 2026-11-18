@@ -91,6 +91,8 @@ pub struct Settings {
     pub ignore_bots: bool,
     pub notify: Notify,
     pub stale_days: i64,
+    /// How long merged PRs stay in the Merged list, from 1 to 7 days.
+    pub merged_days: i64,
     pub quiet_hours: QuietHours,
     pub start_at_login: bool,
     pub close_to_tray: bool,
@@ -108,6 +110,7 @@ impl Default for Settings {
             ignore_bots: true,
             notify: Notify::default(),
             stale_days: 3,
+            merged_days: 1,
             quiet_hours: QuietHours::default(),
             start_at_login: false,
             close_to_tray: true,
@@ -173,6 +176,7 @@ pub fn apply_form(current: &Settings, input: &Value) -> (Settings, Option<String
     };
     let interval = input["intervalSeconds"].as_f64().map(|v| v.round() as i64).unwrap_or(current.interval_seconds);
     let stale = input["staleDays"].as_f64().map(|v| v.round() as i64).unwrap_or(current.stale_days);
+    let merged_days = input["mergedDays"].as_f64().map(|v| v.round() as i64).unwrap_or(current.merged_days);
     let host = input["host"].as_str().map(str::trim).filter(|h| !h.is_empty()).unwrap_or("github.com");
     let next = Settings {
         host: host.to_string(),
@@ -182,6 +186,7 @@ pub fn apply_form(current: &Settings, input: &Value) -> (Settings, Option<String
         ignore_bots: bool_or(&input["ignoreBots"], current.ignore_bots),
         notify,
         stale_days: stale.clamp(0, 60),
+        merged_days: merged_days.clamp(1, 7),
         quiet_hours: quiet,
         start_at_login: bool_or(&input["startAtLogin"], current.start_at_login),
         close_to_tray: bool_or(&input["closeToTray"], current.close_to_tray),
@@ -235,7 +240,7 @@ mod tests {
     fn form_values_are_clamped_and_cleaned() {
         let (s, token) = apply_form(&Settings::default(), &json!({
             "host": "  github.example.edu ", "tokenSource": "pat", "token": " abc ",
-            "intervalSeconds": 2, "staleDays": 99,
+            "intervalSeconds": 2, "staleDays": 99, "mergedDays": 30,
             "quietHours": { "enabled": true, "start": "25:00", "end": "07:30" },
             "notify": { "approved": false }
         }));
@@ -243,6 +248,8 @@ mod tests {
         assert_eq!(s.token_source, "pat");
         assert_eq!(s.interval_seconds, MIN_INTERVAL);
         assert_eq!(s.stale_days, 60);
+        assert_eq!(s.merged_days, 7);
+        assert_eq!(Settings::default().merged_days, 1);
         assert_eq!(s.quiet_hours.start, "18:00");
         assert_eq!(s.quiet_hours.end, "07:30");
         assert!(!s.notify.approved && s.notify.comments);

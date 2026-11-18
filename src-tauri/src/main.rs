@@ -8,6 +8,7 @@ mod commands;
 mod diff;
 mod engine;
 mod github;
+mod merged;
 mod model;
 mod notify;
 mod quiet;

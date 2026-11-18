@@ -22,6 +22,8 @@ const ICONS = {
   settings: { d: ['M2.5 4.5h7', 'M12.5 4.5h1', 'M2.5 11.5h1', 'M6.5 11.5h7'], c: [[11, 4.5, 1.5], [5, 11.5, 1.5]] },
   more: { c: [[3.5, 8, 1.1, true], [8, 8, 1.1, true], [12.5, 8, 1.1, true]] },
   chevron: { d: ['M6 3.5 10.5 8 6 12.5'] },
+  commit: { d: ['M1.75 8h3.5', 'M10.75 8h3.5'], c: [[8, 8, 2.75]] },
+  branch: { d: ['M5 5v6', 'M11 6.5c0 3-6 2-6 4.5'], c: [[5, 3.5, 1.5], [5, 12.5, 1.5], [11, 5, 1.5]] },
   // Customize mode for analytics blocks.
   grip: { c: [[6, 4, 1, true], [10, 4, 1, true], [6, 8, 1, true], [10, 8, 1, true], [6, 12, 1, true], [10, 12, 1, true]] },
   up: { d: ['M8 12.5v-9', 'M4.5 7 8 3.5 11.5 7'] },
@@ -596,14 +598,20 @@ function groupHeader(repo, list, collapsed) {
   ]);
 }
 
+/** PRs in the selected tab that match the search. */
+function viewPrs() {
+  const q = $('search').value.trim().toLowerCase();
+  const test = (FILTERS.find((f) => f[0] === filter) || FILTERS[0])[2];
+  return current.data.prs
+    .filter((pr) => test(pr, current))
+    .filter((pr) => !q || pr.title.toLowerCase().includes(q) || pr.repo.toLowerCase().includes(q));
+}
+
 function renderList() {
   const wrap = $('cards');
   const q = $('search').value.trim().toLowerCase();
-  const test = (FILTERS.find((f) => f[0] === filter) || FILTERS[0])[2];
   const sort = $('sort').value;
-  const prs = current.data.prs
-    .filter((pr) => test(pr, current))
-    .filter((pr) => !q || pr.title.toLowerCase().includes(q) || pr.repo.toLowerCase().includes(q))
+  const prs = viewPrs()
     .sort((a, b) => {
       if (sort === 'created') return b.createdAt.localeCompare(a.createdAt);
       if (sort === 'repo') return a.repo.localeCompare(b.repo) || a.number - b.number;
@@ -653,14 +661,30 @@ const ACTIVITY = {
   closed: { icon: 'closed', verb: 'Closed' }
 };
 
+// The side panel shows a few entries per section, so the sections below stay in view.
+const SIDE_PREVIEW = 8;
+const sideExpanded = new Set();
+
+/** A Show all or Show fewer button for a section with more entries than the preview. */
+function moreButton(key, total, list) {
+  if (total <= SIDE_PREVIEW) return;
+  const open = sideExpanded.has(key);
+  list.append(el('li', { class: 'side-more' }, [el('button', {
+    type: 'button', class: 'text-btn', text: open ? 'Show fewer' : `Show all ${total}`,
+    onclick: () => { if (open) sideExpanded.delete(key); else sideExpanded.add(key); renderSide(); }
+  })]));
+}
+
 function renderActivity() {
   const list = $('activity-list');
   list.replaceChildren();
+  $('activity-count').textContent = current.activity.length ? String(current.activity.length) : '';
   if (!current.activity.length) {
     list.append(el('li', { class: 'activity-empty', text: 'Comments, reviews, and merges on your pull requests appear here.' }));
     return;
   }
-  for (const e of current.activity.slice(0, 100)) {
+  const shown = sideExpanded.has('activity') ? current.activity.slice(0, 100) : current.activity.slice(0, SIDE_PREVIEW);
+  for (const e of shown) {
     const a = ACTIVITY[e.type] || { icon: 'dot', verb: e.type };
     // summary covers grouped activity, such as "approved and left 2 review comments".
     const what = e.summary || a.verb;
@@ -681,6 +705,138 @@ function renderActivity() {
       ])
     ]));
   }
+  moreButton('activity', Math.min(current.activity.length, 100), list);
+}
+
+// ---------- Latest commits ----------
+
+/** The newest commit on each PR in the selected tab, newest first, with its branches. */
+function renderCommits() {
+  const list = $('commit-list');
+  list.replaceChildren();
+  const tab = (FILTERS.find((f) => f[0] === filter) || FILTERS[0])[1];
+  const searching = !!$('search').value.trim();
+  $('commits-note').textContent = searching ? `${tab}, matching your search` : tab;
+  const prs = viewPrs()
+    .filter((pr) => pr.headOid)
+    .sort((a, b) => String(b.lastCommitAt || '').localeCompare(String(a.lastCommitAt || '')));
+  $('commits-count').textContent = prs.length ? String(prs.length) : '';
+  if (!prs.length) {
+    list.append(el('li', { class: 'activity-empty', text: current.data.lastUpdated ? 'No pull requests in this tab.' : 'Loading.' }));
+    return;
+  }
+  const shown = sideExpanded.has('commits') ? prs : prs.slice(0, SIDE_PREVIEW);
+  for (const pr of shown) {
+    const sha = String(pr.headOid).slice(0, 7);
+    const who = pr.lastCommitAuthor ? displayName(pr.lastCommitAuthor) : '';
+    list.append(el('li', {}, [
+      el('button', {
+        class: 'activity-item', type: 'button', title: `Open commit ${sha} of ${pr.repo}#${pr.number} on GitHub`,
+        onclick: () => window.api.openPr(`${pr.url}/commits/${pr.headOid}`)
+      }, [
+        el('span', { class: 'act-icon' }, [icon('commit')]),
+        el('div', {}, [
+          el('div', { class: 'act-line commit-msg', text: pr.lastCommitMessage || '(no message)', title: pr.lastCommitMessage || '' }),
+          el('div', { class: 'act-pr', text: `${pr.repo.split('/').pop()} #${pr.number}${who ? ` · ${who}` : ''}`, title: `${pr.repo}#${pr.number}: ${pr.title}` }),
+          el('div', { class: 'branch-line', title: `${pr.headRef} into ${pr.baseRef}` }, [
+            icon('branch'),
+            el('span', { class: 'branch', text: pr.headRef || '?' }),
+            el('span', { class: 'arrow', text: '→', 'aria-label': 'into' }),
+            el('span', { class: 'branch', text: pr.baseRef || '?' }),
+            el('span', { class: 'sha', text: sha })
+          ]),
+          el('div', { class: 'act-time', text: ago(pr.lastCommitAt) })
+        ])
+      ])
+    ]));
+  }
+  moreButton('commits', prs.length, list);
+}
+
+// ---------- Merged ----------
+
+/** Your PRs merged in the last 1 to 7 days, grouped by repository, newest group first. */
+function renderMerged() {
+  const wrap = $('merged-list');
+  wrap.replaceChildren();
+  const days = current.settings.mergedDays || 1;
+  const merged = current.merged || [];
+  $('merged-note').textContent = days === 1 ? 'Last 24 hours' : `Last ${days} days`;
+  $('merged-count').textContent = merged.length ? String(merged.length) : '';
+  if (!merged.length) {
+    wrap.append(el('p', { class: 'activity-empty', text: days === 1 ? 'No pull requests merged in the last 24 hours.' : `No pull requests merged in the last ${days} days.` }));
+    return;
+  }
+  const groups = new Map();
+  for (const m of merged) {
+    if (!groups.has(m.repo)) groups.set(m.repo, []);
+    groups.get(m.repo).push(m);
+  }
+  for (const [repo, items] of groups) {
+    const [owner, name] = repo.includes('/') ? repo.split('/') : ['', repo];
+    wrap.append(el('div', { class: 'merged-repo' }, [
+      el('span', {}, [
+        owner ? el('span', { class: 'repo-owner', text: `${owner}/` }) : null,
+        el('span', { class: 'repo-name', text: name })
+      ]),
+      el('span', { class: 'count', text: String(items.length) })
+    ]));
+    const ol = el('ol', { class: 'side-list' });
+    for (const m of items) {
+      const by = m.mergedBy ? ` by ${displayName(m.mergedBy)}` : '';
+      ol.append(el('li', {}, [
+        el('button', {
+          class: 'activity-item', type: 'button', title: `Open ${m.repo}#${m.number} on GitHub`,
+          onclick: () => window.api.openPr(m.url)
+        }, [
+          el('span', { class: 'act-icon merged' }, [icon('merged')]),
+          el('div', {}, [
+            el('div', { class: 'act-line merged-title', text: m.title, title: m.title }),
+            el('div', { class: 'act-pr', text: `#${m.number}${m.headRef ? ` · ${m.headRef} → ${m.baseRef}` : ''}` }),
+            el('div', { class: 'act-time', text: `Merged ${ago(m.mergedAt)}${by}`, title: new Date(m.mergedAt).toLocaleString() })
+          ])
+        ])
+      ]));
+    }
+    wrap.append(ol);
+  }
+}
+
+// ---------- Side panel ----------
+
+// Collapsed sections are a per-viewer preference, kept in browser storage when available.
+const sideCollapsed = new Set();
+try {
+  for (const k of JSON.parse(localStorage.getItem('mw.sideCollapsed') || '[]')) sideCollapsed.add(k);
+} catch { /* all open */ }
+
+function applySideCollapsed() {
+  for (const section of document.querySelectorAll('.side-section')) {
+    const open = !sideCollapsed.has(section.dataset.section);
+    section.classList.toggle('collapsed', !open);
+    const toggle = section.querySelector('.side-toggle');
+    toggle.setAttribute('aria-expanded', String(open));
+    toggle.querySelector('.chev').classList.toggle('open', open);
+  }
+}
+
+for (const section of document.querySelectorAll('.side-section')) {
+  const chev = section.querySelector('.chev');
+  chev.append(icon('chevron'));
+  section.querySelector('.side-toggle').addEventListener('click', () => {
+    const key = section.dataset.section;
+    if (sideCollapsed.has(key)) sideCollapsed.delete(key);
+    else sideCollapsed.add(key);
+    try { localStorage.setItem('mw.sideCollapsed', JSON.stringify([...sideCollapsed])); } catch { /* not saved */ }
+    applySideCollapsed();
+  });
+}
+applySideCollapsed();
+
+function renderSide() {
+  renderActivity();
+  renderCommits();
+  renderMerged();
 }
 
 function render() {
@@ -689,7 +845,7 @@ function render() {
   renderError();
   renderFilters();
   renderList();
-  renderActivity();
+  renderSide();
 }
 
 // ---------- Settings dialog ----------
@@ -779,6 +935,7 @@ function openSettings() {
   setField('includeReviewRequests', s.includeReviewRequests);
   setField('ignoreBots', s.ignoreBots);
   setField('staleDays', s.staleDays);
+  setField('mergedDays', s.mergedDays);
   setField('quiet.enabled', s.quietHours?.enabled);
   setField('quiet.start', s.quietHours?.start);
   setField('quiet.end', s.quietHours?.end);
@@ -807,6 +964,7 @@ function readForm() {
     includeReviewRequests: f.includeReviewRequests.checked,
     ignoreBots: f.ignoreBots.checked,
     staleDays: Number(f.staleDays.value),
+    mergedDays: Number(f.mergedDays.value),
     quietHours: {
       enabled: f['quiet.enabled'].checked,
       start: f['quiet.start'].value,
@@ -870,7 +1028,7 @@ $('refresh').addEventListener('click', () => window.api.pollNow());
 $('open-settings').addEventListener('click', openSettings);
 $('error-settings').addEventListener('click', openSettings);
 $('clear-activity').addEventListener('click', () => window.api.clearActivity());
-$('search').addEventListener('input', renderList);
+$('search').addEventListener('input', () => { renderList(); renderCommits(); });
 $('group-toggle').setAttribute('aria-pressed', String(grouping.on));
 $('group-toggle').addEventListener('click', () => setGrouping(!grouping.on));
 $('sort').addEventListener('change', renderList);
@@ -896,7 +1054,7 @@ const selectedPr = () => current?.data?.prs.find((p) => p.id === selectedId) || 
 document.addEventListener('keydown', (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   const typing = e.target.closest('input, select, textarea');
-  if (e.key === 'Escape' && e.target === $('search')) { $('search').value = ''; $('search').blur(); renderList(); return; }
+  if (e.key === 'Escape' && e.target === $('search')) { $('search').value = ''; $('search').blur(); renderList(); renderCommits(); return; }
   if (typing || document.querySelector('dialog[open]')) return;
 
   const pr = selectedPr();
@@ -967,4 +1125,5 @@ window.api.getState().then(accept);
 
 // Keeps "updated" times and the countdown current.
 setInterval(renderStatus, 1000);
-setInterval(() => current && renderList(), 60000);
+// Keeps relative times such as "5 minutes ago" current.
+setInterval(() => { if (current) { renderList(); renderSide(); } }, 60000);

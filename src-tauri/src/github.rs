@@ -1,7 +1,7 @@
 //! GitHub API access for github.com and GitHub Enterprise Server. The PR list uses one GraphQL
 //! request per check. Every request that reaches GitHub is counted by purpose.
 
-use crate::model::{Comment, FailedCheck, Pr, Review};
+use crate::model::{Comment, FailedCheck, MergedPr, Pr, Review};
 use crate::usage;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -154,7 +154,7 @@ fn pr_fields() -> String {
         r#"
   ... on PullRequest {{
     id number title url isDraft state createdAt updatedAt reviewDecision mergeable viewerCanUpdate
-    additions deletions changedFiles
+    additions deletions changedFiles headRefName baseRefName
     repository {{ nameWithOwner }}
     author {{ {USER} }}
     comments(last: 30) {{ totalCount nodes {{ id createdAt url author {{ {USER} }} }} }}
@@ -163,7 +163,7 @@ fn pr_fields() -> String {
     timelineItems(itemTypes: [REVIEW_REQUESTED_EVENT], last: 20) {{ nodes {{ ... on ReviewRequestedEvent {{
       createdAt requestedReviewer {{ ... on User {{ login }} ... on Team {{ teamName: name }} }}
     }} }} }}
-    commits(last: 1) {{ nodes {{ commit {{ oid committedDate statusCheckRollup {{ state contexts(first: 30) {{ nodes {{
+    commits(last: 1) {{ nodes {{ commit {{ oid committedDate messageHeadline author {{ name user {{ login }} }} statusCheckRollup {{ state contexts(first: 30) {{ nodes {{
       __typename
       ... on CheckRun {{ name conclusion status detailsUrl }}
       ... on StatusContext {{ context state targetUrl }}
@@ -187,7 +187,10 @@ query($mine: String!, $review: String!, $withReview: Boolean!) {{
 
 const STATE_QUERY: &str = r#"
 query($ids: [ID!]!) {
-  nodes(ids: $ids) { ... on PullRequest { id number title url state merged repository { nameWithOwner } } }
+  nodes(ids: $ids) { ... on PullRequest {
+    id number title url state merged mergedAt headRefName baseRefName repository { nameWithOwner }
+    mergedBy { login ... on User { name } }
+  } }
 }"#;
 
 fn s(v: &Value) -> String {
@@ -291,6 +294,10 @@ pub fn normalize_pr(node: &Value, relation: &str) -> Pr {
         ci_state: opt(&rollup["state"]),
         last_commit_at: opt(&commit["committedDate"]),
         head_oid: opt(&commit["oid"]),
+        head_ref: s(&node["headRefName"]),
+        base_ref: s(&node["baseRefName"]),
+        last_commit_message: s(&commit["messageHeadline"]),
+        last_commit_author: commit["author"]["user"]["login"].as_str().or(commit["author"]["name"].as_str()).unwrap_or("").to_string(),
         mergeable: node["mergeable"].as_str().unwrap_or("UNKNOWN").into(),
         additions: node["additions"].as_i64().unwrap_or(0),
         deletions: node["deletions"].as_i64().unwrap_or(0),
@@ -352,6 +359,48 @@ pub async fn fetch_pr_states(host: &str, token: &str, ids: &[String]) -> Result<
     }
     let data = graphql(host, token, STATE_QUERY, json!({ "ids": ids }), "check", false).await?;
     Ok(data["nodes"].as_array().cloned().unwrap_or_default().into_iter().filter(|n| !n.is_null()).collect())
+}
+
+/// A merged PR from a GraphQL node, or None when the node isn't a merged PR.
+pub fn merged_from(node: &Value) -> Option<MergedPr> {
+    let merged_at = node["mergedAt"].as_str()?;
+    Some(MergedPr {
+        id: s(&node["id"]),
+        repo: s(&node["repository"]["nameWithOwner"]),
+        number: node["number"].as_i64().unwrap_or(0),
+        title: s(&node["title"]),
+        url: s(&node["url"]),
+        merged_at: merged_at.to_string(),
+        merged_by: node["mergedBy"]["login"].as_str().map(str::to_string),
+        head_ref: s(&node["headRefName"]),
+        base_ref: s(&node["baseRefName"]),
+    })
+}
+
+const MERGED_QUERY: &str = r#"
+query($q: String!) {
+  search(query: $q, type: ISSUE, first: 100) {
+    nodes { ... on PullRequest {
+      id number title url mergedAt headRefName baseRefName repository { nameWithOwner }
+      mergedBy { login ... on User { name } }
+    } }
+  }
+}"#;
+
+/// Your PRs merged since a date (YYYY-MM-DD), newest first, with the people who merged them.
+/// This catches merges that happened while the app was closed.
+pub async fn fetch_merged(host: &str, token: &str, since: &str) -> Result<(Vec<MergedPr>, BTreeMap<String, String>), GhError> {
+    let q = format!("is:pr author:@me is:merged merged:>={since} sort:updated-desc");
+    let data = graphql(host, token, MERGED_QUERY, json!({ "q": q }), "check", false).await?;
+    let mut people = BTreeMap::new();
+    let mut out = Vec::new();
+    for n in data["search"]["nodes"].as_array().into_iter().flatten() {
+        collect_people(&mut people, &n["mergedBy"]);
+        if let Some(m) = merged_from(n) {
+            out.push(m);
+        }
+    }
+    Ok((out, people))
 }
 
 const REQUEST_REVIEWS: &str = r#"

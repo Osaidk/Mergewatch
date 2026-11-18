@@ -40,6 +40,16 @@ pub fn show_window(app: &AppHandle) {
                     if let Some(engine) = w.try_state::<Arc<Engine>>() {
                         engine.on_window_ready();
                     }
+                    // MW_CLICK="clear-activity" clicks the element with that ID 15 seconds after
+                    // the window loads, for testing.
+                    if let Ok(id) = std::env::var("MW_CLICK") {
+                        let w = w.clone();
+                        tauri::async_runtime::spawn(async move {
+                            tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+                            let id = serde_json::to_string(&id).unwrap_or_default();
+                            let _ = w.eval(format!("document.getElementById({id})?.click()"));
+                        });
+                    }
                 }
             })
             .build();

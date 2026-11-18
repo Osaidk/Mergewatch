@@ -470,7 +470,7 @@ kbd {
 
 /* ---------- Activity ---------- */
 
-.activity-list { list-style: none; margin: 0; padding: 4px 0; overflow-y: auto; flex: 1; }
+.activity-list { list-style: none; margin: 0; padding: 4px 0; }
 .activity-item {
   display: grid;
   grid-template-columns: 16px minmax(0, 1fr);
@@ -956,3 +956,67 @@ dialog form { display: flex; flex-direction: column; max-height: calc(100vh - 50
 .editing .an-block.is-hidden .block-name { display: inline; color: var(--muted); }
 .editing .an-block.is-hidden .block-name::after { content: " · hidden"; color: var(--faint); font-weight: 400; }
 .editing .an-block.is-hidden .spacer-flex { flex: 1; }
+
+/* ---------- Side panel: activity, latest commits, merged ---------- */
+
+/* One scrolling column. Section headings stick to the top while their section scrolls by. */
+.side-scroll { flex: 1; min-height: 0; overflow-y: auto; }
+.side-section + .side-section { border-top: 1px solid var(--border); }
+.side-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 40px;
+  padding: 0 14px 0 8px;
+  border-bottom: 1px solid var(--border-muted);
+  background: var(--subtle);
+}
+.side-toggle { display: inline-flex; align-items: center; gap: 6px; min-width: 0; padding: 4px; border: 0; background: none; color: var(--text); }
+.side-toggle h2 { font-size: 13px; font-weight: 600; }
+.side-toggle .count { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.side-toggle .chev { display: inline-grid; place-items: center; color: var(--muted); transition: transform 0.15s ease; }
+.side-toggle .chev svg { width: 14px; height: 14px; }
+.side-toggle .chev.open { transform: rotate(90deg); }
+.side-section.collapsed .side-body { display: none; }
+.side-section.collapsed .side-head { border-bottom: 0; }
+.side-note { color: var(--faint); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.side-list { list-style: none; margin: 0; padding: 4px 0; }
+.side-more { padding: 4px 14px 10px 40px; }
+
+/* Latest commits */
+.commit-msg { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.branch-line { display: flex; align-items: center; gap: 5px; min-width: 0; margin-top: 2px; color: var(--muted); font-size: 11.5px; }
+.branch-line svg { width: 12px; height: 12px; flex-shrink: 0; }
+.branch-line .branch {
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+.branch-line .arrow { color: var(--faint); }
+.branch-line .sha { margin-left: auto; color: var(--faint); font-family: var(--mono); font-size: 11px; }
+
+/* Merged, grouped by repository */
+.merged-repo {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px 2px;
+  font-size: 12px;
+  font-weight: 500;
+}
+.merged-repo .count { color: var(--muted); font-variant-numeric: tabular-nums; }
+.merged-repo .repo-owner { color: var(--muted); font-weight: 400; }
+.merged-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.merged-list .side-list { padding-top: 0; }

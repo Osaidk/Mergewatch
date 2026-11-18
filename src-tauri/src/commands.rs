@@ -28,6 +28,10 @@ pub async fn save_settings(app: AppHandle, engine: Eng<'_>, input: Value) -> Res
     let host_changed = github::normalize_host(&next.host) != github::normalize_host(&current.host);
     {
         let mut i = engine.lock();
+        // A longer Merged window needs a new search to fill in older merges.
+        if next.merged_days != current.merged_days {
+            i.last_merged_search = 0;
+        }
         i.settings = next.clone();
         i.has_token = has_token;
         if host_changed {
