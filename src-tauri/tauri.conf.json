@@ -15,7 +15,7 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": ["nsis", "app", "dmg", "appimage", "deb"],
     "category": "DeveloperTool",
     "shortDescription": "Your open GitHub pull requests in one window",
     "icon": [

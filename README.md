@@ -28,6 +28,24 @@ much smaller package.
   **Mergewatch Tauri**, so it installs and runs next to the Electron app. Its
   data is in `%APPDATA%\dev.mergewatch.tauri` on Windows.
 
+## Size and memory
+
+Measured on Windows 11 on 2026-11-18, with the same account and PRs. Memory is
+the private working set, which Task Manager shows, for the app and all its
+processes, including the web view's.
+
+| What | Electron | Tauri |
+|---|---|---|
+| Installer | 115.8 MB | 1.8 MB |
+| Installed app | 357 MB | 4.7 MB |
+| Window open | 123 MB | 111–138 MB |
+| In the tray | 98 MB | 6 MB |
+| Started hidden at sign-in | 56 MB | 3 MB |
+
+With the window open, both apps run a Chromium web view, so memory is about the
+same. With the window closed, Tauri shuts the web view down and only the Rust
+engine keeps running.
+
 ## Requirements
 
 - [Node.js](https://nodejs.org/) 20 or later.
