@@ -7,11 +7,25 @@ const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// Combines the saved list with newly found merges, without duplicates, and drops entries
 /// merged more than `days` ago. Newer information about the same PR replaces older.
+/// What the release tracker found is kept.
 pub fn combine(existing: &[MergedPr], incoming: Vec<MergedPr>, days: i64, now: i64) -> Vec<MergedPr> {
     let mut out: Vec<MergedPr> = Vec::new();
     for m in incoming.into_iter().chain(existing.iter().cloned()) {
-        if !out.iter().any(|x| x.id == m.id) {
-            out.push(m);
+        match out.iter_mut().find(|x| x.id == m.id) {
+            Some(x) => {
+                if x.released_in.is_none() {
+                    x.released_in = m.released_in;
+                }
+                for env in m.deployed_to {
+                    if !x.deployed_to.contains(&env) {
+                        x.deployed_to.push(env);
+                    }
+                }
+                if x.merge_commit.is_none() {
+                    x.merge_commit = m.merge_commit;
+                }
+            }
+            None => out.push(m),
         }
     }
     prune(out, days, now)
@@ -51,6 +65,17 @@ mod tests {
         assert_eq!(one_day[1].title, "new title");
         // Extended to 3 days, the older merge stays.
         assert_eq!(combine(&saved, found, 3, now).len(), 3);
+    }
+
+    #[test]
+    fn release_findings_survive_a_new_search() {
+        let now = ms("2026-11-18T12:00:00Z");
+        let mut saved = m("a", "2026-11-18T08:00:00Z", "t");
+        saved.released_in = Some("v1.2".into());
+        saved.deployed_to = vec!["production".into()];
+        let out = combine(&[saved], vec![m("a", "2026-11-18T08:00:00Z", "t")], 1, now);
+        assert_eq!(out[0].released_in.as_deref(), Some("v1.2"));
+        assert_eq!(out[0].deployed_to, vec!["production"]);
     }
 
     #[test]

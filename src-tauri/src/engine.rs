@@ -2,16 +2,16 @@
 //! shows. It runs in the main process, so it keeps working while the window is closed.
 
 use crate::diff::{self, ACTIVITY_WINDOW_MS};
-use crate::github::{self, GhError};
-use crate::model::{Event, Pr};
+use crate::github::{self, BehindQuery, GhError};
+use crate::model::{BranchRules, Event, MergedPr, Pr};
 use crate::notify::Notifier;
 use crate::settings::{self, Settings};
 use crate::store::{self, PersistState, Snooze};
 use crate::time::{iso_from_ms, ms, now_iso, now_ms};
-use crate::{merged, quiet, status, tray, usage, window};
+use crate::{feed, flaky, merged, quiet, status, tray, usage, window};
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -28,6 +28,11 @@ const MAX_HOLD_MS: i64 = 90 * 1000;
 const MAX_QUIET_QUEUE: usize = 200;
 /// How often to search for your merged PRs, to catch merges while the app was closed.
 const MERGED_SEARCH_MS: i64 = 15 * 60 * 1000;
+/// Branch rules change rarely, so they're fetched once an hour per repository and branch.
+const RULES_TTL_MS: i64 = 60 * 60 * 1000;
+/// The base branch moves without the PR changing, so "behind" is checked every 10 minutes.
+const BEHIND_TTL_MS: i64 = 10 * 60 * 1000;
+const MAX_JOB_CACHE: usize = 100;
 
 #[derive(Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -51,6 +56,18 @@ pub struct Inner {
     pub changing: bool,
     /// When the last merged-PR search ran. 0 makes the next check run it.
     pub last_merged_search: i64,
+    /// When the release tracker last ran. 0 makes the next check run it.
+    pub last_release_check: i64,
+    /// PR ID to (head commit, when checked, commits behind the base branch).
+    behind: HashMap<String, (String, i64, i64)>,
+    /// "owner/repo|branch" to (when fetched, rules).
+    rules: HashMap<String, (i64, BranchRules)>,
+    /// "owner/repo|commit|target" to whether target contains commit. Commits never change.
+    contains: HashMap<String, bool>,
+    /// PR ID to (updatedAt when fetched, unresolved review threads).
+    threads: HashMap<String, (String, Vec<crate::model::Thread>)>,
+    /// Failed job details by job ID. A finished job's log never changes.
+    jobs: HashMap<i64, Value>,
     seq: u64,
 }
 
@@ -61,6 +78,8 @@ pub struct Engine {
     wake: tokio::sync::Notify,
     /// A PR to select once a window opened from a notification finishes loading.
     pending_focus: Mutex<Option<String>>,
+    /// Open the quick switcher once a window opened by the shortcut finishes loading.
+    pending_switcher: Mutex<bool>,
     pub notifier: Notifier,
     /// Test runs set MW_NO_NOTIFY=1, so they never notify.
     silent: bool,
@@ -119,10 +138,17 @@ impl Engine {
                 next_poll_at: None,
                 changing: false,
                 last_merged_search: 0,
+                last_release_check: 0,
+                behind: HashMap::new(),
+                rules: HashMap::new(),
+                contains: HashMap::new(),
+                threads: HashMap::new(),
+                jobs: HashMap::new(),
                 seq: 0,
             }),
             wake: tokio::sync::Notify::new(),
             pending_focus: Mutex::new(None),
+            pending_switcher: Mutex::new(false),
             notifier: Notifier::default(),
             silent: std::env::var("MW_NO_NOTIFY").is_ok_and(|v| v == "1"),
         })
@@ -175,15 +201,52 @@ impl Engine {
         if let Some(id) = focus {
             let _ = self.app.emit_to(window::MAIN, "pr:focus", id);
         }
+        let switcher = self.pending_switcher.lock().map(|mut f| std::mem::take(&mut *f)).unwrap_or(false);
+        if switcher {
+            let _ = self.app.emit_to(window::MAIN, "switcher:open", true);
+        }
     }
 
+    /// Opens the quick switcher. When the window was hidden or in the tray, the switcher
+    /// remembers that, so it can hide the window again when you're done.
+    pub fn open_switcher(&self) {
+        match self.app.get_webview_window(window::MAIN) {
+            Some(w) => {
+                let in_front = w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false) && w.is_focused().unwrap_or(false);
+                window::show_window(&self.app);
+                let _ = self.app.emit_to(window::MAIN, "switcher:open", !in_front);
+            }
+            None => {
+                if let Ok(mut f) = self.pending_switcher.lock() {
+                    *f = true;
+                }
+                window::show_window(&self.app);
+            }
+        }
+    }
+
+    /// The tray badge counts unread PRs that aren't snoozed or in a muted repository. Also
+    /// refreshes the Rainmeter feed when it's on.
     pub fn update_tray(&self) {
-        let count = {
+        let (count, feed_text) = {
             let i = self.lock();
             let now = now_ms();
-            i.state.unread.keys().filter(|id| !snoozed_now(&i.state.snoozed, id, now)).count()
+            let muted = |id: &str| i.data.prs.iter().any(|p| p.id == id && i.settings.muted_repos.contains(&p.repo));
+            let count = i.state.unread.keys().filter(|id| !snoozed_now(&i.state.snoozed, id, now) && !muted(id)).count();
+            let feed_text = (i.settings.features.rainmeter && i.data.last_updated.is_some()).then(|| {
+                let updated = chrono::DateTime::parse_from_rfc3339(i.data.last_updated.as_deref().unwrap_or(""))
+                    .map(|t| t.with_timezone(&chrono::Local).format("%-I:%M %p").to_string())
+                    .unwrap_or_default();
+                feed::status_text(&i.data.prs, &i.state.unread, &i.state.people, &updated, now)
+            });
+            (count, feed_text)
         };
         tray::update(&self.app, count);
+        if let Some(text) = feed_text {
+            if let Err(e) = feed::write(&self.dir, &text) {
+                eprintln!("Could not write the Rainmeter feed: {e}");
+            }
+        }
     }
 
     // ---------- Polling ----------
@@ -246,9 +309,11 @@ impl Engine {
     /// One check. Returns the events to notify about now and the delay before the next check.
     async fn check(&self, s: &Settings, host: &str, mut delay: i64) -> Result<(Vec<Event>, i64), GhError> {
         let token = self.token(s).await?;
-        let res = github::fetch_pull_requests(host, &token, s.include_review_requests, "check").await?;
+        let mut res = github::fetch_pull_requests(host, &token, s.include_review_requests, "check").await?;
         let now = now_ms();
-        let prs = status::annotate(res.prs, &res.viewer, s.ignore_bots, s.stale_days, now);
+        let mut raw = std::mem::take(&mut res.prs);
+        self.add_extras(s, host, &token, &mut raw, now).await;
+        let mut prs = status::annotate(raw, &res.viewer, s.ignore_bots, s.stale_days, now);
 
         // A different host or account starts fresh, without old events.
         let (same, prev) = {
@@ -282,7 +347,17 @@ impl Engine {
             }
         }
 
+        let result = {
         let mut i = self.lock();
+        // Flaky checks: failed and then passed on the same commit.
+        let mut flaky_counts = if same && s.features.ci_details { i.state.flaky.clone() } else { BTreeMap::new() };
+        let no_history = BTreeMap::new();
+        let checks_seen = if s.features.ci_details {
+            flaky::track(if same { &i.state.checks_seen } else { &no_history }, &mut flaky_counts, &prs, now)
+        } else {
+            BTreeMap::new()
+        };
+        flaky::apply(&mut prs, &flaky_counts);
         // Group by person and PR, including events held back from the last check. A reviewer
         // often posts thread replies and then approves within seconds, so very recent activity
         // waits briefly and arrives as one notification.
@@ -330,6 +405,8 @@ impl Engine {
             snoozed,
             quiet_queue,
             merged: merged_list,
+            checks_seen,
+            flaky: flaky_counts,
         };
         self.save_state(&i);
 
@@ -349,7 +426,205 @@ impl Engine {
             error: None,
         };
         i.failures = 0;
-        Ok((ready, delay))
+        (ready, delay)
+        };
+        if s.features.releases {
+            self.track_releases(host, &token, now).await;
+        }
+        Ok(result)
+    }
+
+    /// Adds what the PR search can't return: branch rules and how far each branch is behind
+    /// its base. Both are cached, so most checks send no extra requests.
+    async fn add_extras(&self, s: &Settings, host: &str, token: &str, prs: &mut [Pr], now: i64) {
+        if s.features.approvals {
+            let pairs: BTreeSet<(String, String)> = prs.iter().filter(|p| p.relation == "author").map(|p| (p.repo.clone(), p.base_ref.clone())).collect();
+            for (repo, base) in pairs {
+                let key = format!("{repo}|{base}");
+                let fresh = self.lock().rules.get(&key).is_some_and(|(at, _)| now - at < RULES_TTL_MS);
+                if fresh {
+                    continue;
+                }
+                match github::fetch_rules(host, token, &repo, &base).await {
+                    Ok(r) => {
+                        self.lock().rules.insert(key, (now, r));
+                    }
+                    Err(e) => eprintln!("Could not read branch rules for {repo}: {e}"),
+                }
+            }
+            let i = self.lock();
+            for p in prs.iter_mut() {
+                p.rules = i.rules.get(&format!("{}|{}", p.repo, p.base_ref)).map(|(_, r)| r.clone());
+            }
+        }
+        if s.features.conflicts {
+            let due: Vec<BehindQuery> = {
+                let i = self.lock();
+                prs.iter()
+                    .filter(|p| p.relation == "author" && !p.cross_repo && p.head_oid.is_some())
+                    .filter(|p| match i.behind.get(&p.id) {
+                        Some((head, at, _)) => Some(head) != p.head_oid.as_ref() || now - at >= BEHIND_TTL_MS,
+                        None => true,
+                    })
+                    .map(|p| BehindQuery { id: p.id.clone(), repo: p.repo.clone(), base: p.base_ref.clone(), head: p.head_ref.clone() })
+                    .collect()
+            };
+            if !due.is_empty() {
+                match github::fetch_behind(host, token, &due).await {
+                    Ok(found) => {
+                        let mut i = self.lock();
+                        for q in &due {
+                            let head = prs.iter().find(|p| p.id == q.id).and_then(|p| p.head_oid.clone()).unwrap_or_default();
+                            if let Some(n) = found.get(&q.id) {
+                                i.behind.insert(q.id.clone(), (head, now, *n));
+                            }
+                        }
+                    }
+                    Err(e) => eprintln!("Could not compare branches: {e}"),
+                }
+            }
+            let mut i = self.lock();
+            let open: HashSet<String> = prs.iter().map(|p| p.id.clone()).collect();
+            i.behind.retain(|id, _| open.contains(id));
+            for p in prs.iter_mut() {
+                if let Some((head, _, n)) = i.behind.get(&p.id) {
+                    if Some(head) == p.head_oid.as_ref() {
+                        p.behind_by = Some(*n);
+                    }
+                }
+            }
+        }
+        if s.features.threads {
+            // Threads change only when the PR does, so only changed PRs are asked about.
+            let due: Vec<String> = {
+                let i = self.lock();
+                prs.iter()
+                    .filter(|p| p.relation == "author" && i.threads.get(&p.id).is_none_or(|(updated, _)| updated != &p.updated_at))
+                    .map(|p| p.id.clone())
+                    .collect()
+            };
+            if !due.is_empty() {
+                match github::fetch_threads(host, token, &due).await {
+                    Ok(found) => {
+                        let mut i = self.lock();
+                        for p in prs.iter().filter(|p| due.contains(&p.id)) {
+                            if let Some(list) = found.get(&p.id) {
+                                i.threads.insert(p.id.clone(), (p.updated_at.clone(), list.clone()));
+                            }
+                        }
+                    }
+                    Err(e) => eprintln!("Could not read review threads: {e}"),
+                }
+            }
+            let mut i = self.lock();
+            let open: HashSet<String> = prs.iter().map(|p| p.id.clone()).collect();
+            i.threads.retain(|id, _| open.contains(id));
+            for p in prs.iter_mut() {
+                p.threads = i.threads.get(&p.id).map(|(_, t)| t.clone()).unwrap_or_default();
+            }
+        }
+    }
+
+    /// Whether `target` contains `commit`, cached.
+    async fn contains(&self, host: &str, token: &str, repo: &str, commit: &str, target: &str) -> bool {
+        if commit == target {
+            return true;
+        }
+        let key = format!("{repo}|{commit}|{target}");
+        let cached = self.lock().contains.get(&key).copied();
+        if let Some(v) = cached {
+            return v;
+        }
+        match github::contains_commit(host, token, repo, commit, target).await {
+            Ok(v) => {
+                self.lock().contains.insert(key, v);
+                v
+            }
+            Err(e) => {
+                eprintln!("Could not compare {commit} with {target}: {e}");
+                false
+            }
+        }
+    }
+
+    /// The release tracker: for each merged PR, the first release that contains it and the
+    /// environments whose latest successful deployment contains it. Runs every 15 minutes.
+    async fn track_releases(&self, host: &str, token: &str, now: i64) {
+        let todo: Vec<MergedPr> = {
+            let mut i = self.lock();
+            if now - i.last_release_check < MERGED_SEARCH_MS {
+                return;
+            }
+            i.last_release_check = now;
+            i.state.merged.iter().filter(|m| m.merge_commit.is_some()).cloned().collect()
+        };
+        let repos: Vec<String> = todo.iter().map(|m| m.repo.clone()).collect::<BTreeSet<_>>().into_iter().collect();
+        if repos.is_empty() {
+            return;
+        }
+        let targets = match github::fetch_release_targets(host, token, &repos).await {
+            Ok(t) => t,
+            Err(e) => {
+                eprintln!("Could not read releases: {e}");
+                return;
+            }
+        };
+        let mut found: BTreeMap<String, (Option<String>, Vec<String>)> = BTreeMap::new();
+        for m in &todo {
+            let (Some(commit), Some(t)) = (m.merge_commit.as_deref(), targets.get(&m.repo)) else { continue };
+            let mut released = m.released_in.clone();
+            if released.is_none() {
+                let mut releases: Vec<(String, String, String)> = t["releases"]["nodes"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|r| !r["isDraft"].as_bool().unwrap_or(false))
+                    .filter_map(|r| Some((r["publishedAt"].as_str()?.to_string(), r["tagName"].as_str()?.to_string(), r["tagCommit"]["oid"].as_str()?.to_string())))
+                    .filter(|(published, _, _)| published.as_str() >= m.merged_at.as_str())
+                    .collect();
+                releases.sort();
+                for (_, tag, oid) in releases {
+                    if self.contains(host, token, &m.repo, commit, &oid).await {
+                        released = Some(tag);
+                        break;
+                    }
+                }
+            }
+            // The newest successful deployment to each environment, made after the merge.
+            let mut latest: BTreeMap<String, (String, String)> = BTreeMap::new();
+            for d in t["deployments"]["nodes"].as_array().into_iter().flatten() {
+                let (Some(env), Some(oid), Some(at)) = (d["environment"].as_str(), d["commitOid"].as_str(), d["createdAt"].as_str()) else { continue };
+                if d["latestStatus"]["state"] != "SUCCESS" || at < m.merged_at.as_str() {
+                    continue;
+                }
+                if latest.get(env).is_none_or(|(prev, _)| at > prev.as_str()) {
+                    latest.insert(env.to_string(), (at.to_string(), oid.to_string()));
+                }
+            }
+            let mut deployed = m.deployed_to.clone();
+            for (env, (_, oid)) in latest {
+                if !deployed.contains(&env) && self.contains(host, token, &m.repo, commit, &oid).await {
+                    deployed.push(env);
+                }
+            }
+            if released != m.released_in || deployed != m.deployed_to {
+                found.insert(m.id.clone(), (released, deployed));
+            }
+        }
+        if found.is_empty() {
+            return;
+        }
+        {
+            let mut i = self.lock();
+            for m in i.state.merged.iter_mut() {
+                if let Some((released, deployed)) = found.get(&m.id) {
+                    m.released_in = released.clone();
+                    m.deployed_to = deployed.clone();
+                }
+            }
+            self.save_state(&i);
+        }
+        self.broadcast();
     }
 
     // ---------- Notifications ----------
@@ -364,6 +639,7 @@ impl Engine {
             let wanted: Vec<Event> = events
                 .iter()
                 .filter(|e| !snoozed_now(&i.state.snoozed, &e.pr_id, now))
+                .filter(|e| !i.settings.muted_repos.contains(&e.repo))
                 .filter_map(|e| diff::filter_kinds(e, &i.settings.notify))
                 .collect();
             (wanted, quiet::quiet_now(&i.settings.quiet_hours), i.state.people.clone())
@@ -489,6 +765,98 @@ impl Engine {
         self.broadcast();
     }
 
+    /// Mutes or unmutes notifications from a repository.
+    pub fn mute_repo(&self, repo: &str, muted: bool) {
+        let Some(repo) = settings::clean_repo(repo) else { return };
+        let next = {
+            let mut i = self.lock();
+            i.settings.muted_repos.retain(|r| r != &repo);
+            if muted {
+                i.settings.muted_repos.push(repo);
+            }
+            i.settings.clone()
+        };
+        self.save_settings_file(&next);
+        self.update_tray();
+        self.broadcast();
+    }
+
+    pub fn save_views(&self, views: &Value) -> Value {
+        let next = {
+            let mut i = self.lock();
+            i.settings.saved_views = settings::sanitize_views(views);
+            i.settings.clone()
+        };
+        self.save_settings_file(&next);
+        self.broadcast();
+        serde_json::to_value(&next.saved_views).unwrap_or(Value::Null)
+    }
+
+    /// Details for each failed check on a PR: for GitHub Actions jobs, the step that failed and
+    /// the useful part of its log.
+    pub async fn check_details(&self, pr_id: &str) -> Value {
+        let (pr, s) = {
+            let i = self.lock();
+            (i.data.prs.iter().find(|p| p.id == pr_id).cloned(), i.settings.clone())
+        };
+        let Some(pr) = pr else { return json!({ "ok": false, "error": "That pull request is no longer in the list." }) };
+        let host = github::normalize_host(&s.host);
+        let token = match self.token(&s).await {
+            Ok(t) => t,
+            Err(e) => return json!({ "ok": false, "error": e.message }),
+        };
+        let mut checks = Vec::new();
+        for c in &pr.failed_checks {
+            let mut v = json!({ "name": c.name, "url": c.url, "runId": c.run_id, "jobId": c.job_id, "flaky": c.flaky });
+            if let Some(job) = c.job_id {
+                let cached = self.lock().jobs.get(&job).cloned();
+                let details = match cached {
+                    Some(d) => Ok(d),
+                    None => github::job_details(&host, &token, &pr.repo, job).await,
+                };
+                match details {
+                    Ok(d) => {
+                        for k in ["step", "excerpt", "logAvailable", "runAttempt"] {
+                            v[k] = d[k].clone();
+                        }
+                        let mut i = self.lock();
+                        if i.jobs.len() >= MAX_JOB_CACHE {
+                            i.jobs.clear();
+                        }
+                        i.jobs.insert(job, d);
+                    }
+                    Err(e) => v["error"] = json!(e.message),
+                }
+            }
+            checks.push(v);
+        }
+        self.broadcast(); // Updates the request counts in Settings.
+        json!({ "ok": true, "checks": checks })
+    }
+
+    /// Your merged, opened, and reviewed PRs since a date (YYYY-MM-DD), for the standup summary.
+    pub async fn standup(&self, since: &str) -> Value {
+        let valid = since.len() == 10 && chrono::NaiveDate::parse_from_str(since, "%Y-%m-%d").is_ok();
+        if !valid {
+            return json!({ "ok": false, "error": "Invalid date." });
+        }
+        let (s, viewer) = {
+            let i = self.lock();
+            (i.settings.clone(), i.data.viewer.clone())
+        };
+        let Some(viewer) = viewer else { return json!({ "ok": false, "error": "Pull requests have not loaded yet. Try again in a moment." }) };
+        let host = github::normalize_host(&s.host);
+        let result = match self.token(&s).await {
+            Ok(token) => github::standup(&host, &token, &viewer, since).await,
+            Err(e) => Err(e),
+        };
+        self.broadcast();
+        match result {
+            Ok(data) => json!({ "ok": true, "data": data }),
+            Err(e) => json!({ "ok": false, "error": e.message }),
+        }
+    }
+
     /// Runs one change on a PR in the current list on GitHub, then checks again.
     pub async fn change_pr(&self, pr_id: &str, action: PrChange) -> Value {
         let (pr, s) = {
@@ -496,8 +864,18 @@ impl Engine {
             let Some(pr) = i.data.prs.iter().find(|p| p.id == pr_id).cloned() else {
                 return json!({ "ok": false, "error": "That pull request is no longer in the list." });
             };
-            if pr.relation != "author" || !pr.viewer_can_update {
+            let own_only = !matches!(action, PrChange::Rerun(_) | PrChange::ResolveThread(_));
+            if own_only && (pr.relation != "author" || !pr.viewer_can_update) {
                 return json!({ "ok": false, "error": "You can change only your own pull requests." });
+            }
+            let allowed = match &action {
+                PrChange::Rerun(run) => pr.failed_checks.iter().any(|c| c.run_id == Some(*run)),
+                PrChange::ResolveThread(id) => pr.threads.iter().any(|t| &t.id == id && t.viewer_can_resolve),
+                PrChange::Retarget(base) => !base.is_empty() && base.len() <= 200 && !base.contains("..") && base.chars().all(|c| c.is_ascii_alphanumeric() || "-_./".contains(c)),
+                _ => true,
+            };
+            if !allowed {
+                return json!({ "ok": false, "error": "That change doesn't apply to this pull request." });
             }
             if i.changing {
                 return json!({ "ok": false, "error": "Another change is still in progress." });
@@ -520,6 +898,34 @@ impl Engine {
                 PrChange::Draft(draft) => {
                     github::set_draft(&host, &token, &pr.id, draft).await?;
                     Ok(json!({ "draft": draft }))
+                }
+                PrChange::UpdateBranch => {
+                    github::update_branch(&host, &token, &pr.repo, pr.number, pr.head_oid.as_deref()).await?;
+                    // The branch moves, so compare again on the next check.
+                    self.lock().behind.remove(&pr.id);
+                    Ok(json!({}))
+                }
+                PrChange::Retarget(base) => {
+                    github::retarget(&host, &token, &pr.id, &base).await?;
+                    self.lock().behind.remove(&pr.id);
+                    Ok(json!({ "base": base }))
+                }
+                PrChange::ResolveThread(id) => {
+                    github::resolve_thread(&host, &token, &id).await?;
+                    // Hide it right away; the next check confirms.
+                    // Resolving doesn't always change the PR's update time, so ask again next check.
+                    {
+                        let mut i = self.lock();
+                        i.threads.remove(&pr.id);
+                        if let Some(p) = i.data.prs.iter_mut().find(|p| p.id == pr.id) {
+                            p.threads.retain(|t| t.id != id);
+                        }
+                    }
+                    Ok(json!({}))
+                }
+                PrChange::Rerun(run) => {
+                    github::rerun_failed(&host, &token, &pr.repo, run).await?;
+                    Ok(json!({}))
                 }
             }
         }
@@ -547,4 +953,8 @@ impl Engine {
 pub enum PrChange {
     ReRequest,
     Draft(bool),
+    UpdateBranch,
+    Retarget(String),
+    ResolveThread(String),
+    Rerun(i64),
 }

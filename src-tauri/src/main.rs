@@ -7,12 +7,15 @@
 mod commands;
 mod diff;
 mod engine;
+mod feed;
+mod flaky;
 mod github;
 mod merged;
 mod model;
 mod notify;
 mod quiet;
 mod settings;
+mod shortcut;
 mod status;
 mod store;
 mod time;
@@ -31,7 +34,19 @@ fn main() {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| window::show_window(app)))
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--hidden"])))
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_opener::init());
+        .plugin(tauri_plugin_opener::init())
+        // The quick switcher's shortcut works from any app.
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    if event.state() == tauri_plugin_global_shortcut::ShortcutState::Pressed {
+                        if let Some(engine) = app.try_state::<Arc<Engine>>() {
+                            engine.open_switcher();
+                        }
+                    }
+                })
+                .build(),
+        );
     #[cfg(not(windows))]
     let builder = builder.plugin(tauri_plugin_notification::init());
 
@@ -53,6 +68,16 @@ fn main() {
             commands::analytics_cache_load,
             commands::analytics_cache_save,
             commands::export_csv,
+            commands::install_rainmeter_skin,
+            commands::mute_repo,
+            commands::save_views,
+            commands::check_details,
+            commands::standup,
+            commands::update_branch,
+            commands::retarget,
+            commands::resolve_thread,
+            commands::rerun_failed,
+            commands::hide_window,
         ])
         .setup(|app| {
             notify::register_app_id();
@@ -63,6 +88,10 @@ fn main() {
             };
             let engine = Engine::new(app.handle().clone(), dir);
             app.manage(engine.clone());
+            let s = engine.lock().settings.clone();
+            if let Err(e) = shortcut::apply(app.handle(), &s) {
+                eprintln!("Quick switcher shortcut: {e}");
+            }
             tray::create(app.handle())?;
             // Started at sign-in with --hidden: stay in the tray without creating a window.
             if !std::env::args().any(|a| a == "--hidden") {

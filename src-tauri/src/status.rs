@@ -2,7 +2,7 @@
 //! who to ask for another review.
 
 use crate::diff::is_bot;
-use crate::model::{Pr, ReReview, Review};
+use crate::model::{Blocked, Pr, ReReview, Review};
 use crate::time::{iso_from_ms, ms, ms_opt};
 use std::collections::BTreeMap;
 
@@ -139,6 +139,103 @@ pub fn re_review_candidates(pr: &Pr, viewer: &str) -> Vec<ReReview> {
     out
 }
 
+/// Each reviewer's latest approval or change request. A dismissed review cancels it, and a
+/// later comment doesn't.
+pub fn decisions(pr: &Pr, viewer: &str) -> BTreeMap<String, String> {
+    let me = viewer.to_lowercase();
+    let mut out = BTreeMap::new();
+    let mut reviews: Vec<&Review> = pr.reviews.iter().filter(|r| r.author.to_lowercase() != me).collect();
+    reviews.sort_by_key(|r| ms_opt(r.submitted_at.as_deref()));
+    for r in reviews {
+        match r.state.as_str() {
+            "APPROVED" | "CHANGES_REQUESTED" => {
+                out.insert(r.author.clone(), r.state.clone());
+            }
+            "DISMISSED" => {
+                out.remove(&r.author);
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn blocked(kind: &str, who: Vec<String>, reason: impl Into<String>) -> Option<Blocked> {
+    Some(Blocked { kind: kind.into(), who, reason: reason.into() })
+}
+
+/// Who the next step on a PR waits on, and why. The first reason that applies wins, starting
+/// with things only you can fix.
+pub fn blocked_on(pr: &Pr, viewer: &str) -> Option<Blocked> {
+    let me = || vec![viewer.to_string()];
+    if pr.relation == "review-requested" {
+        return blocked("you", me(), "Your review is requested");
+    }
+    if pr.is_draft {
+        return blocked("draft", me(), "Draft: mark it ready for review when it's done");
+    }
+    if pr.mergeable == "CONFLICTING" {
+        return blocked("conflict", me(), "Resolve the merge conflicts");
+    }
+    if matches!(pr.ci_state.as_deref(), Some("FAILURE" | "ERROR")) {
+        return blocked("ci", me(), "Fix the failing checks");
+    }
+    if pr.your_turn {
+        return blocked("you", me(), "Reply to the latest review");
+    }
+    if !pr.re_review.is_empty() {
+        let who: Vec<String> = pr.re_review.iter().map(|r| r.login.clone()).collect();
+        return blocked("you", me(), format!("Ask {} to review again", who.join(", ")));
+    }
+    if pr.ready_to_merge {
+        return blocked("merge", me(), "Ready to merge");
+    }
+    let unresolved = pr.threads.len();
+    let rules = pr.rules.clone().unwrap_or_default();
+    if pr.merge_state == "BEHIND" {
+        return blocked("you", me(), "Update the branch: the base branch has new commits");
+    }
+    if rules.threads_resolved && unresolved > 0 && pr.approvals >= rules.required_approvals.max(1) {
+        return blocked("you", me(), format!("Resolve {unresolved} review thread{}", if unresolved == 1 { "" } else { "s" }));
+    }
+    let d = decisions(pr, viewer);
+    let changes: Vec<String> = d.iter().filter(|(_, s)| *s == "CHANGES_REQUESTED").map(|(k, _)| k.clone()).collect();
+    if !changes.is_empty() {
+        return blocked("reviewers", changes.clone(), format!("Waiting on {} to review your changes", changes.join(", ")));
+    }
+    let waiting: Vec<String> = pr.requested_reviewers.iter().filter(|r| !d.contains_key(*r)).cloned().collect();
+    if !waiting.is_empty() {
+        return blocked("reviewers", waiting.clone(), format!("Waiting on a review from {}", waiting.join(", ")));
+    }
+    if rules.required_approvals > pr.approvals {
+        let n = rules.required_approvals - pr.approvals;
+        return blocked("reviewers", Vec::new(), format!("Needs {n} more approval{}", if n == 1 { "" } else { "s" }));
+    }
+    if matches!(pr.ci_state.as_deref(), Some("PENDING" | "EXPECTED")) {
+        return blocked("ci", Vec::new(), "Checks are running");
+    }
+    if pr.approvals == 0 && pr.review_decision.as_deref() != Some("APPROVED") {
+        return blocked("you", me(), "Ask someone to review it");
+    }
+    None
+}
+
+/// On a PR you review, a link to what changed since your last review.
+pub fn since_review_url(pr: &Pr, viewer: &str) -> Option<String> {
+    if pr.relation == "author" {
+        return None;
+    }
+    let me = viewer.to_lowercase();
+    let last = pr
+        .reviews
+        .iter()
+        .filter(|r| r.author.to_lowercase() == me && r.state != "PENDING")
+        .max_by_key(|r| ms_opt(r.submitted_at.as_deref()))?;
+    let from = last.commit_oid.as_deref()?;
+    let to = pr.head_oid.as_deref()?;
+    (from != to).then(|| format!("{}/files/{from}..{to}", pr.url))
+}
+
 /// Adds the flags above to each PR.
 pub fn annotate(prs: Vec<Pr>, viewer: &str, ignore_bots: bool, stale_days: i64, now: i64) -> Vec<Pr> {
     prs.into_iter()
@@ -150,6 +247,9 @@ pub fn annotate(prs: Vec<Pr>, viewer: &str, ignore_bots: bool, stale_days: i64, 
             pr.stale = is_stale(&pr, stale_days, now);
             pr.ready_to_merge = is_ready_to_merge(&pr, viewer);
             pr.re_review = re_review_candidates(&pr, viewer);
+            pr.approvals = decisions(&pr, viewer).values().filter(|s| *s == "APPROVED").count() as i64;
+            pr.since_review_url = since_review_url(&pr, viewer);
+            pr.blocked = blocked_on(&pr, viewer);
             pr
         })
         .collect()
@@ -158,7 +258,7 @@ pub fn annotate(prs: Vec<Pr>, viewer: &str, ignore_bots: bool, stale_days: i64, 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Comment;
+    use crate::model::{BranchRules, Comment, Thread};
 
     fn pr() -> Pr {
         Pr { relation: "author".into(), last_commit_at: Some("2026-11-17T10:00:00Z".into()), ..Default::default() }
@@ -238,6 +338,66 @@ mod tests {
         assert!(is_ready_to_merge(&Pr { reviews: vec![approve.clone()], ..open.clone() }, "me"));
         let changes = review("bc", "CHANGES_REQUESTED", "2026-11-17T12:00:00Z");
         assert!(!is_ready_to_merge(&Pr { reviews: vec![approve, changes], ..open }, "me"));
+    }
+
+    fn kind(p: &Pr) -> (String, String) {
+        let b = blocked_on(p, "me").unwrap_or_default();
+        (b.kind, b.reason)
+    }
+
+    #[test]
+    fn blocked_on_picks_the_first_reason() {
+        let base = Pr { requested_reviewers: vec!["rh".into()], ..pr() };
+        assert_eq!(kind(&base).0, "reviewers");
+        assert_eq!(kind(&Pr { mergeable: "CONFLICTING".into(), ..base.clone() }).0, "conflict");
+        assert_eq!(kind(&Pr { ci_state: Some("FAILURE".into()), ..base.clone() }).0, "ci");
+        assert_eq!(kind(&Pr { is_draft: true, mergeable: "CONFLICTING".into(), ..base.clone() }).0, "draft");
+        assert_eq!(kind(&Pr { relation: "review-requested".into(), ..base.clone() }).0, "you");
+        assert_eq!(kind(&Pr { merge_state: "BEHIND".into(), ..base.clone() }).1, "Update the branch: the base branch has new commits");
+        assert_eq!(kind(&Pr { requested_reviewers: vec![], ..pr() }).1, "Ask someone to review it");
+        // Approved, but the rules need two approvals.
+        let one = Pr {
+            requested_reviewers: vec![],
+            approvals: 1,
+            rules: Some(BranchRules { required_approvals: 2, ..Default::default() }),
+            reviews: vec![review("rh", "APPROVED", "2026-11-17T12:00:00Z")],
+            ..pr()
+        };
+        assert_eq!(kind(&one).1, "Needs 1 more approval");
+        // Approved, but threads must be resolved first.
+        let threads = Pr {
+            rules: Some(BranchRules { required_approvals: 1, threads_resolved: true, ..Default::default() }),
+            threads: vec![Thread::default()],
+            ..one
+        };
+        assert_eq!(kind(&threads).1, "Resolve 1 review thread");
+    }
+
+    #[test]
+    fn decisions_ignore_comments_and_honor_dismissals() {
+        let p = Pr {
+            reviews: vec![
+                review("rh", "APPROVED", "2026-11-17T12:00:00Z"),
+                review("rh", "COMMENTED", "2026-11-17T13:00:00Z"),
+                review("bc", "CHANGES_REQUESTED", "2026-11-17T12:00:00Z"),
+                review("bc", "DISMISSED", "2026-11-17T14:00:00Z"),
+                review("me", "APPROVED", "2026-11-17T14:00:00Z"),
+            ],
+            ..pr()
+        };
+        let d = decisions(&p, "me");
+        assert_eq!(d.len(), 1);
+        assert_eq!(d["rh"], "APPROVED");
+    }
+
+    #[test]
+    fn since_review_links_from_your_last_reviewed_commit() {
+        let mut r = review("me", "COMMENTED", "2026-11-17T12:00:00Z");
+        r.commit_oid = Some("aaa".into());
+        let p = Pr { relation: "review-requested".into(), url: "https://gh/o/r/pull/5".into(), head_oid: Some("bbb".into()), reviews: vec![r], ..pr() };
+        assert_eq!(since_review_url(&p, "me").as_deref(), Some("https://gh/o/r/pull/5/files/aaa..bbb"));
+        assert_eq!(since_review_url(&Pr { head_oid: Some("aaa".into()), ..p.clone() }, "me"), None);
+        assert_eq!(since_review_url(&Pr { relation: "author".into(), ..p }, "me"), None);
     }
 
     #[test]

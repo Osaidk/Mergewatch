@@ -31,7 +31,12 @@ const ICONS = {
   widen: { d: ['M2.5 8h11', 'M5 5.5 2.5 8 5 10.5', 'M11 5.5l2.5 2.5L11 10.5'] },
   narrow: { d: ['M6.5 8h-4', 'M9.5 8h4', 'M4.5 5.5 7 8l-2.5 2.5', 'M11.5 5.5 9 8l2.5 2.5'] },
   eye: { d: ['M1.75 8s2.25-4.25 6.25-4.25S14.25 8 14.25 8 12 12.25 8 12.25 1.75 8 1.75 8z'], c: [[8, 8, 2]] },
-  eyeOff: { d: ['M1.75 8s2.25-4.25 6.25-4.25S14.25 8 14.25 8 12 12.25 8 12.25 1.75 8 1.75 8z', 'M2.5 2.5l11 11'] }
+  eyeOff: { d: ['M1.75 8s2.25-4.25 6.25-4.25S14.25 8 14.25 8 12 12.25 8 12.25 1.75 8 1.75 8z', 'M2.5 2.5l11 11'] },
+  stack: { d: ['M8 2.5 13.5 5 8 7.5 2.5 5z', 'M2.5 8 8 10.5 13.5 8', 'M2.5 11 8 13.5 13.5 11'] },
+  clipboard: { d: ['M5.5 3H4.25v10.5h7.5V3H10.5', 'M6 2.25h4v1.75H6z', 'M6 7.5h4', 'M6 10h3'] },
+  search: { d: ['M10.5 10.5 13.5 13.5'], c: [[7, 7, 4.25]] },
+  play: { d: ['M5 3.5v9l7-4.5z'] },
+  rocket: { d: ['M8 2c2.5 1.5 3.5 4 3 7l-1.5 1.5h-3L5 9c-.5-3 .5-5.5 3-7z', 'M6 12.5 5 14', 'M10 12.5l1 1.5'], c: [[8, 6.5, 1]] }
 };
 
 function icon(name, title) {
@@ -100,6 +105,38 @@ function short(iso) {
   if (s < 3600) return `${Math.round(s / 60)}m`;
   if (s < 86400) return `${Math.round(s / 3600)}h`;
   return `${Math.round(s / 86400)}d`;
+}
+
+/** Whether an optional feature is on. Features missing from older settings count as on. */
+const feature = (key) => current?.settings?.features?.[key] !== false;
+
+/** Whether notifications from a repository are muted. */
+const repoMuted = (repo) => (current?.settings?.mutedRepos || []).includes(repo);
+
+/** Copies text, with a fallback for when the clipboard API is unavailable. */
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const area = el('textarea', { class: 'offscreen' });
+    area.value = text;
+    document.body.append(area);
+    area.select();
+    const ok = document.execCommand('copy');
+    area.remove();
+    return ok;
+  }
+}
+
+/** The open PR whose branch this PR merges into, for stacked PRs. */
+function stackParent(pr) {
+  return current.data.prs.find((p) => p.id !== pr.id && p.repo === pr.repo && p.headRef === pr.baseRef) || null;
+}
+
+/** A merged PR whose branch this PR still merges into, so its base needs to change. */
+function mergedBase(pr) {
+  return (current.merged || []).find((m) => m.repo === pr.repo && m.headRef === pr.baseRef && m.baseRef && m.baseRef !== pr.baseRef) || null;
 }
 
 /** Profile name for a login when GitHub has one, otherwise the login. */
@@ -235,19 +272,114 @@ function renderError() {
 
 // ---------- PR list ----------
 
+// ---------- Saved views ----------
+
+const savedViews = () => current?.settings?.savedViews || [];
+
+/** Whether a PR matches a saved view. Empty parts of a view match everything. */
+function viewTest(v) {
+  const text = (v.text || '').toLowerCase();
+  return (pr) => (!v.repos.length || v.repos.includes(pr.repo))
+    && (!v.labels.length || (pr.labels || []).some((l) => v.labels.includes(l)))
+    && (!v.authors.length || v.authors.includes(pr.author))
+    && (!text || `${pr.title} ${pr.repo} ${pr.headRef}`.toLowerCase().includes(text));
+}
+
+/** The selected tab as [key, label, test], built in or saved. */
+function currentFilter() {
+  if (filter.startsWith('view:')) {
+    const v = savedViews().find((x) => `view:${x.id}` === filter);
+    if (v) return [filter, v.name, viewTest(v)];
+    filter = 'all';
+  }
+  return FILTERS.find((f) => f[0] === filter) || FILTERS[0];
+}
+
+let editingView = null;
+
+/** Opens the view dialog to create a view, or to edit one. */
+function openViewDialog(v) {
+  editingView = v || null;
+  const f = $('view-form');
+  $('view-title').textContent = v ? 'Edit view' : 'New view';
+  f.elements.name.value = v?.name || '';
+  f.elements.text.value = v?.text || '';
+  $('view-delete').hidden = !v;
+  const prs = current.data.prs;
+  const pick = (id, values, chosen, label, empty) => {
+    const all = [...new Set([...values, ...chosen])].sort((a, b) => a.localeCompare(b));
+    const wrap = $(id);
+    wrap.replaceChildren();
+    if (!all.length) { wrap.append(el('small', { text: empty })); return; }
+    for (const value of all) {
+      wrap.append(el('label', { class: 'check' }, [
+        el('input', { type: 'checkbox', value, checked: chosen.includes(value) ? '' : null }),
+        document.createTextNode(` ${label(value)}`)
+      ]));
+    }
+  };
+  pick('view-repos', prs.map((p) => p.repo), v?.repos || [], (r) => r, 'No repositories yet.');
+  pick('view-labels', prs.flatMap((p) => p.labels || []), v?.labels || [], (l) => l, 'Your pull requests have no labels yet.');
+  pick('view-authors', prs.map((p) => p.author), v?.authors || [], (a) => (displayName(a) === a ? a : `${displayName(a)} (${a})`), 'No authors yet.');
+  $('view-dialog').showModal();
+  f.elements.name.focus();
+}
+
+const picked = (id) => [...$(id).querySelectorAll('input:checked')].map((i) => i.value);
+
+$('view-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const f = $('view-form');
+  if (!f.reportValidity()) return;
+  const view = {
+    id: editingView?.id || Date.now().toString(36),
+    name: f.elements.name.value.trim(),
+    repos: picked('view-repos'),
+    labels: picked('view-labels'),
+    authors: picked('view-authors'),
+    text: f.elements.text.value.trim()
+  };
+  const views = savedViews().filter((v) => v.id !== view.id);
+  const at = savedViews().findIndex((v) => v.id === view.id);
+  views.splice(at < 0 ? views.length : at, 0, view);
+  await window.api.saveViews(views);
+  filter = `view:${view.id}`;
+  $('view-dialog').close();
+});
+$('view-cancel').addEventListener('click', () => $('view-dialog').close());
+$('view-delete').addEventListener('click', async () => {
+  if (!editingView) return;
+  await window.api.saveViews(savedViews().filter((v) => v.id !== editingView.id));
+  filter = 'all';
+  $('view-dialog').close();
+});
+$('edit-view').addEventListener('click', () => {
+  const v = savedViews().find((x) => `view:${x.id}` === filter);
+  if (v) openViewDialog(v);
+});
+
 function renderFilters() {
   const wrap = $('filters');
   wrap.replaceChildren();
+  const tab = (key, label, count, title) => el('button', {
+    class: 'tab', type: 'button', role: 'tab', 'aria-selected': String(filter === key), title,
+    onclick: () => { filter = key; render(); }
+  }, [document.createTextNode(label), el('span', { class: 'count', text: String(count) })]);
   for (const [key, label, test] of FILTERS) {
     if (key === 'review' && !current.settings.includeReviewRequests) continue;
     const count = current.data.prs.filter((pr) => test(pr, current)).length;
     // Drafts, Review requests, Stale, and Ready to merge only appear when they have something, unless selected.
     if ((key === 'drafts' || key === 'review' || key === 'stale' || key === 'ready') && count === 0 && filter !== key) continue;
-    wrap.append(el('button', {
-      class: 'tab', type: 'button', role: 'tab', 'aria-selected': String(filter === key),
-      onclick: () => { filter = key; render(); }
-    }, [document.createTextNode(label), el('span', { class: 'count', text: String(count) })]));
+    wrap.append(tab(key, label, count));
   }
+  for (const v of savedViews()) {
+    wrap.append(tab(`view:${v.id}`, v.name, current.data.prs.filter(viewTest(v)).length, 'Saved view'));
+  }
+  wrap.append(el('button', {
+    class: 'tab add-view', type: 'button', title: 'Save a view: filter by repository, label, or author', 'aria-label': 'New view',
+    onclick: () => openViewDialog(null)
+  }, [document.createTextNode('+')]));
+  $('edit-view').hidden = !filter.startsWith('view:');
 }
 
 function reviewSummary(pr) {
@@ -274,6 +406,24 @@ function reviewSummary(pr) {
       icon('dot'), document.createTextNode(`Waiting on ${who.join(', ')}`)
     ]));
   }
+  // Progress against the branch rules, and code owners who still need to review.
+  const required = pr.rules?.requiredApprovals || 0;
+  // With one required approval, the Approved label and the blocked-on chip already say enough.
+  if (feature('approvals') && pr.relation === 'author' && required > 1) {
+    const have = Math.min(pr.approvals || 0, required);
+    const dots = [];
+    for (let i = 0; i < required; i += 1) dots.push(el('span', { class: `dot${i < have ? ' on' : ''}` }));
+    items.push(el('span', {
+      class: 'review-item approval-progress', role: 'img', 'aria-label': `${pr.approvals || 0} of ${required} required approvals`,
+      title: `The branch rules for ${pr.baseRef} need ${required} approval${required === 1 ? '' : 's'}.${pr.rules.threadsResolved ? ' Review threads must be resolved.' : ''}`
+    }, [el('span', { class: 'dots', 'aria-hidden': 'true' }, dots), document.createTextNode(`${pr.approvals || 0} of ${required} approvals`)]));
+  }
+  const owners = (pr.codeOwners || []).filter((o) => !reviews[o]);
+  if (feature('approvals') && owners.length) {
+    items.push(el('span', { class: 'review-item pending', title: 'Requested as code owners for files this pull request changes' }, [
+      icon('dot'), document.createTextNode(`Code owner review: ${names(owners)}`)
+    ]));
+  }
   if (pr.reReview?.length && pr.viewerCanUpdate) {
     const people = names(pr.reReview.map((r) => r.login));
     items.push(el('button', {
@@ -282,8 +432,79 @@ function reviewSummary(pr) {
       onclick: (e) => reRequestReview(pr, e.currentTarget)
     }));
   }
+  if (feature('sinceReview') && pr.sinceReviewUrl) {
+    items.push(el('button', {
+      class: 'inline-action', type: 'button', text: 'Changes since your review',
+      title: 'Open the diff from the commit you last reviewed to the latest commit',
+      onclick: () => window.api.openPr(pr.sinceReviewUrl, pr.id)
+    }));
+  }
   return items.length ? el('div', { class: 'pr-review' }, items) : null;
 }
+
+// ---------- Branch state: conflicts, behind, and stacked PRs ----------
+
+/** A line under the PR for branch problems you can act on. */
+function branchLine(pr) {
+  const parts = [];
+  const mine = pr.relation === 'author' && pr.viewerCanUpdate;
+  if (feature('conflicts') && pr.mergeable === 'CONFLICTING') {
+    parts.push(el('span', { class: 'branch-issue conflict' }, [icon('x'), document.createTextNode(`Conflicts with ${pr.baseRef}`)]));
+    parts.push(el('button', {
+      class: 'inline-action', type: 'button', text: 'Resolve on GitHub',
+      title: 'Open GitHub\'s conflict editor. Complex conflicts need a local merge or rebase.',
+      onclick: () => window.api.openPr(`${pr.url}/conflicts`, pr.id)
+    }));
+  } else if (feature('conflicts') && (pr.behindBy > 0 || pr.mergeState === 'BEHIND')) {
+    const n = pr.behindBy;
+    const text = n > 0 ? `${n} commit${n === 1 ? '' : 's'} behind ${pr.baseRef}` : `Behind ${pr.baseRef}`;
+    parts.push(el('span', {
+      class: `branch-issue behind${pr.mergeState === 'BEHIND' ? ' required' : ''}`,
+      title: pr.mergeState === 'BEHIND' ? 'The branch rules require it to be up to date before merging' : 'The base branch has commits this branch doesn\'t have'
+    }, [icon('branch'), document.createTextNode(text)]));
+    if (mine) {
+      parts.push(el('button', {
+        class: 'inline-action', type: 'button', text: 'Update branch',
+        title: `Merge the latest ${pr.baseRef} into ${pr.headRef} on GitHub`,
+        onclick: (e) => updateBranch(pr, e.currentTarget)
+      }));
+    }
+  }
+  if (feature('stacked')) {
+    const merged = mergedBase(pr);
+    const parent = stackParent(pr);
+    if (merged && !parent) {
+      parts.push(el('span', { class: 'branch-issue behind', title: `${merged.headRef} was merged into ${merged.baseRef}` }, [
+        icon('stack'), document.createTextNode(`Base #${merged.number} was merged`)
+      ]));
+      if (mine) {
+        parts.push(el('button', {
+          class: 'inline-action', type: 'button', text: `Change base to ${merged.baseRef}`,
+          onclick: (e) => retarget(pr, merged.baseRef, e.currentTarget)
+        }));
+      }
+    } else if (parent) {
+      parts.push(el('button', {
+        class: 'stack-link', type: 'button', title: `This pull request merges into ${parent.headRef}, the branch of #${parent.number}`,
+        onclick: () => focusPr(parent.id)
+      }, [icon('stack'), document.createTextNode(`Stacked on #${parent.number}`)]));
+    }
+    const children = current.data.prs.filter((p) => p.repo === pr.repo && p.baseRef === pr.headRef && p.id !== pr.id);
+    if (children.length) {
+      parts.push(el('span', { class: 'stack-note', title: children.map((c) => `#${c.number} ${c.title}`).join('\n') }, [
+        document.createTextNode(`${children.length} stacked on this: ${children.map((c) => `#${c.number}`).join(', ')}`)
+      ]));
+    }
+  }
+  return parts.length ? el('div', { class: 'pr-branch' }, parts) : null;
+}
+
+// Failed check details, loaded when you open them. Keyed by PR ID and head commit, so a new
+// push loads fresh details.
+const checkOpen = new Set();
+const checkDetails = new Map();
+
+const openCheck = (pr, c) => window.api.openPr(c.url || `${pr.url}/checks`).then((ok) => ok || window.api.openPr(`${pr.url}/checks`));
 
 /** Failed checks on the latest commit, each linking to its run. */
 function checksLine(pr) {
@@ -298,14 +519,132 @@ function checksLine(pr) {
       class: 'check-link', type: 'button', text: c.name,
       title: 'Open this check run on GitHub',
       // Runs hosted outside GitHub open the PR's Checks tab instead.
-      onclick: () => window.api.openPr(c.url || `${pr.url}/checks`).then((ok) => ok || window.api.openPr(`${pr.url}/checks`))
+      onclick: () => openCheck(pr, c)
     }));
+    if (feature('ciDetails') && c.flaky > 0) {
+      links.push(el('span', {
+        class: 'label flaky', text: 'flaky',
+        title: `This check failed and then passed on the same commit ${c.flaky} time${c.flaky === 1 ? '' : 's'} in the last 30 days. Re-running it might be enough.`
+      }));
+    }
   });
   if (more > 0) {
     links.push(document.createTextNode(', '));
     links.push(el('button', { class: 'check-link', type: 'button', text: `${more} more`, onclick: () => window.api.openPr(`${pr.url}/checks`) }));
   }
-  return el('div', { class: 'pr-checks' }, [icon('x'), document.createTextNode(`Failed check${failed.length === 1 ? '' : 's'}: `), ...links]);
+  const key = `${pr.id}|${pr.headOid}`;
+  const open = checkOpen.has(key);
+  const tools = [];
+  if (feature('ciDetails')) {
+    tools.push(el('button', {
+      class: 'text-btn details-toggle', type: 'button', 'aria-expanded': String(open),
+      text: open ? 'Hide details' : 'Details',
+      onclick: () => toggleCheckDetails(pr)
+    }));
+    const runs = [...new Set(failed.map((c) => c.runId).filter(Boolean))];
+    if (runs.length) {
+      tools.push(el('button', {
+        class: 'inline-action', type: 'button', text: runs.length > 1 ? `Re-run failed jobs (${runs.length} runs)` : 'Re-run failed jobs',
+        title: 'Run the failed GitHub Actions jobs again',
+        onclick: (e) => rerunFailed(pr, runs, e.currentTarget)
+      }));
+    }
+  }
+  const line = el('div', { class: 'pr-checks' }, [icon('x'), document.createTextNode(`Failed check${failed.length === 1 ? '' : 's'}: `), ...links, ...tools]);
+  if (!open) return line;
+  return el('div', {}, [line, checkPanel(pr, key)]);
+}
+
+async function toggleCheckDetails(pr) {
+  const key = `${pr.id}|${pr.headOid}`;
+  if (checkOpen.has(key)) {
+    checkOpen.delete(key);
+    renderList();
+    return;
+  }
+  checkOpen.add(key);
+  renderList();
+  if (checkDetails.has(key)) return;
+  checkDetails.set(key, { loading: true });
+  const r = await window.api.checkDetails(pr.id);
+  checkDetails.set(key, r);
+  renderList();
+}
+
+/** The failing step and log excerpt for each failed check. */
+function checkPanel(pr, key) {
+  const d = checkDetails.get(key);
+  if (!d || d.loading) return el('div', { class: 'check-panel muted', text: 'Loading check details…' });
+  if (!d.ok) return el('div', { class: 'check-panel error', text: `Could not load check details: ${d.error}` });
+  return el('div', { class: 'check-panel' }, d.checks.map((c) => el('div', { class: 'check-detail' }, [
+    el('div', { class: 'check-head' }, [
+      el('strong', { text: c.name }),
+      c.step ? el('span', { class: 'muted', text: ` failed at “${c.step}”` }) : null,
+      c.runAttempt > 1 ? el('span', { class: 'muted', text: ` · attempt ${c.runAttempt}` }) : null,
+      el('span', { class: 'spacer' }),
+      el('button', { class: 'text-btn', type: 'button', text: 'Open run', onclick: () => openCheck(pr, c) })
+    ]),
+    c.excerpt
+      ? el('pre', { class: 'log', text: c.excerpt, tabindex: '0', 'aria-label': `Log excerpt for ${c.name}` })
+      : el('p', { class: 'muted', text: c.error ? `Could not load the log: ${c.error}` : c.jobId ? 'The log is no longer available.' : 'This check runs outside GitHub Actions. Open it for details.' })
+  ])));
+}
+
+async function rerunFailed(pr, runs, button) {
+  if (button) button.disabled = true;
+  for (const run of runs) {
+    const r = await window.api.rerunFailed(pr.id, run);
+    if (!r.ok) {
+      toast(`Could not re-run the failed jobs: ${r.error}`, 'error');
+      if (button) button.disabled = false;
+      return;
+    }
+  }
+  toast(`Re-running the failed jobs on #${pr.number}.`);
+}
+
+async function updateBranch(pr, button) {
+  if (button) button.disabled = true;
+  const r = await window.api.updateBranch(pr.id);
+  if (r.ok) toast(`Updating ${pr.headRef} with the latest ${pr.baseRef}. Checks run again.`);
+  else {
+    toast(`Could not update the branch: ${r.error}`, 'error');
+    if (button) button.disabled = false;
+  }
+}
+
+async function retarget(pr, base, button) {
+  if (button) button.disabled = true;
+  const r = await window.api.retarget(pr.id, base);
+  if (r.ok) toast(`#${pr.number} now merges into ${base}.`);
+  else {
+    toast(`Could not change the base branch: ${r.error}`, 'error');
+    if (button) button.disabled = false;
+  }
+}
+
+// ---------- Blocked on ----------
+
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** Why a PR waits, with logins replaced by profile names. */
+function blockedReason(pr) {
+  let text = pr.blocked?.reason || '';
+  const logins = new Set([...(pr.blocked?.who || []), ...(pr.reReview || []).map((r) => r.login), ...(pr.requestedReviewers || [])]);
+  for (const login of logins) text = text.replace(new RegExp(`(^|[\\s,])${escapeRe(login)}(?=$|[\\s,])`, 'g'), (m, pre) => pre + displayName(login));
+  return text;
+}
+
+/** A short chip saying who the PR waits on, such as "On you" or "On Reed Hamilton". */
+function blockedChip(pr) {
+  const b = pr.blocked;
+  if (!feature('blockedOn') || !b) return null;
+  let text;
+  let cls = b.kind;
+  if (b.kind === 'reviewers') text = b.who.length === 1 ? `On ${displayName(b.who[0])}` : b.who.length ? `On ${b.who.length} reviewers` : 'On reviewers';
+  else if (b.kind === 'ci') { text = b.who.length ? 'On you' : 'On CI'; cls = b.who.length ? 'you' : 'ci'; }
+  else text = 'On you';
+  return el('span', { class: `blocked ${cls}`, title: blockedReason(pr) }, [document.createTextNode(text)]);
 }
 
 // ---------- Changes to pull requests ----------
@@ -381,19 +720,34 @@ function openMenu(button, pr) {
   // Changes on GitHub, for your own PRs.
   if (pr.relation === 'author' && pr.viewerCanUpdate) {
     if (pr.reReview?.length) items.push(action(`Ask ${names(pr.reReview.map((r) => r.login))} to review again`, () => reRequestReview(pr)));
+    if (feature('conflicts') && pr.mergeable !== 'CONFLICTING' && (pr.behindBy > 0 || pr.mergeState === 'BEHIND')) {
+      items.push(action(`Update branch from ${pr.baseRef}`, () => updateBranch(pr)));
+    }
     items.push(pr.isDraft
       ? action('Mark ready for review', () => setDraft(pr, false))
       : action('Convert to draft', () => setDraft(pr, true)));
     items.push(el('div', { class: 'menu-sep' }));
   }
+  items.push(action('Copy link', async () => {
+    if (await copyText(pr.url)) toast(`Copied the link to #${pr.number}.`);
+    else toast('Could not copy the link.', 'error');
+  }));
+  items.push(el('div', { class: 'menu-sep' }));
   items.push(
     item('Snooze for 1 hour', '1h'),
     item('Snooze for 1 day', '1d'),
     item('Mute until it closes', 'mute')
   );
   if (snoozed) {
-    items.push(el('div', { class: 'menu-sep' }), item(current.snoozed[pr.id].until === null ? 'Unmute' : 'Stop snoozing', 'clear'));
+    items.push(item(current.snoozed[pr.id].until === null ? 'Unmute' : 'Stop snoozing', 'clear'));
   }
+  const repoName = pr.repo.split('/').pop();
+  items.push(repoMuted(pr.repo)
+    ? action(`Unmute ${repoName}`, () => window.api.muteRepo(pr.repo, false))
+    : action(`Mute all of ${repoName}`, () => {
+      window.api.muteRepo(pr.repo, true);
+      toast(`No notifications from ${pr.repo}. To undo, open the row menu or Settings.`);
+    }));
   menu.replaceChildren(...items);
   menu.hidden = false;
   const r = button.getBoundingClientRect();
@@ -429,6 +783,17 @@ function row(pr) {
 
   const labels = [];
   if (snooze) labels.push(el('span', { class: 'label', text: snooze.text, title: snooze.title }));
+  if (repoMuted(pr.repo)) labels.push(el('span', { class: 'label', text: 'Repository muted', title: 'No notifications from this repository. Unmute it from the row menu or Settings.' }));
+  const threads = pr.threads || [];
+  if (feature('threads') && threads.length) {
+    const waiting = threads.filter((t) => t.lastAuthor.toLowerCase() !== String(current.data.viewer || '').toLowerCase()).length;
+    labels.push(el('button', {
+      class: `label threads${waiting ? ' waiting' : ''}`, type: 'button',
+      text: `${threads.length} unresolved`,
+      title: `${threads.length} unresolved review thread${threads.length === 1 ? '' : 's'}${waiting ? `, ${waiting} waiting on your reply` : ''}. Show them in Comments.`,
+      onclick: () => showComments(pr.id)
+    }));
+  }
   if (pr.yourTurn) {
     labels.push(el('span', {
       class: 'label turn', text: 'Your turn',
@@ -443,7 +808,8 @@ function row(pr) {
       title: `No comments, reviews, or commits since ${new Date(pr.lastActivityAt).toLocaleString()}`
     }));
   }
-  if (pr.mergeable === 'CONFLICTING') {
+  // With the conflicts feature on, the branch line shows conflicts with a way to resolve them.
+  if (pr.mergeable === 'CONFLICTING' && !feature('conflicts')) {
     labels.push(el('span', { class: 'label conflict', text: 'Merge conflict', title: 'This branch has conflicts that must be resolved' }));
   }
   const ap = approvalInfo(pr);
@@ -451,7 +817,8 @@ function row(pr) {
     labels.push(el('span', { class: 'label ready', text: 'Ready to merge', title: 'Approved, checks passing, and no conflicts' }));
   } else if (ap.full) labels.push(el('span', { class: 'label approved', text: 'Approved' }));
   else if (ap.partial) {
-    const of = ap.total > ap.approved.length ? ` · ${ap.approved.length} of ${ap.total}` : '';
+    const required = feature('approvals') ? pr.rules?.requiredApprovals || 0 : 0;
+    const of = required > 0 ? ` · ${pr.approvals} of ${required}` : ap.total > ap.approved.length ? ` · ${ap.approved.length} of ${ap.total}` : '';
     labels.push(el('span', {
       class: 'label partial', text: `Partially approved${of}`,
       title: `Approved by ${names(ap.approved)}. Branch rules still need more approvals or no change requests.`
@@ -484,6 +851,7 @@ function row(pr) {
   ]);
 
   const side = el('div', { class: 'pr-side' }, [
+    blockedChip(pr),
     ci ? el('span', { class: `side-item ci ${ci.cls}`, title: ci.label }, [icon(ci.icon, ci.label)]) : null,
     el('span', { class: 'side-item', title: `${pr.commentCount} comment${pr.commentCount === 1 ? '' : 's'}` }, [
       icon('comment'), document.createTextNode(String(pr.commentCount))
@@ -515,6 +883,7 @@ function row(pr) {
       ]),
       meta,
       reviewSummary(pr),
+      branchLine(pr),
       checksLine(pr)
     ]),
     side
@@ -601,7 +970,7 @@ function groupHeader(repo, list, collapsed) {
 /** PRs in the selected tab that match the search. */
 function viewPrs() {
   const q = $('search').value.trim().toLowerCase();
-  const test = (FILTERS.find((f) => f[0] === filter) || FILTERS[0])[2];
+  const test = currentFilter()[2];
   return current.data.prs
     .filter((pr) => test(pr, current))
     .filter((pr) => !q || pr.title.toLowerCase().includes(q) || pr.repo.toLowerCase().includes(q));
@@ -714,7 +1083,7 @@ function renderActivity() {
 function renderCommits() {
   const list = $('commit-list');
   list.replaceChildren();
-  const tab = (FILTERS.find((f) => f[0] === filter) || FILTERS[0])[1];
+  const tab = currentFilter()[1];
   const searching = !!$('search').value.trim();
   $('commits-note').textContent = searching ? `${tab}, matching your search` : tab;
   const prs = viewPrs()
@@ -793,7 +1162,8 @@ function renderMerged() {
           el('div', {}, [
             el('div', { class: 'act-line merged-title', text: m.title, title: m.title }),
             el('div', { class: 'act-pr', text: `#${m.number}${m.headRef ? ` · ${m.headRef} → ${m.baseRef}` : ''}` }),
-            el('div', { class: 'act-time', text: `Merged ${ago(m.mergedAt)}${by}`, title: new Date(m.mergedAt).toLocaleString() })
+            el('div', { class: 'act-time', text: `Merged ${ago(m.mergedAt)}${by}`, title: new Date(m.mergedAt).toLocaleString() }),
+            releaseChips(m)
           ])
         ])
       ]));
@@ -801,6 +1171,135 @@ function renderMerged() {
     wrap.append(ol);
   }
 }
+
+/** Where a merged PR went: the first release that contains it, and live environments. */
+function releaseChips(m) {
+  if (!feature('releases')) return null;
+  const chips = [];
+  if (m.releasedIn) chips.push(el('span', { class: 'label released', text: `Released in ${m.releasedIn}`, title: `The ${m.releasedIn} release contains this merge` }));
+  for (const env of m.deployedTo || []) {
+    chips.push(el('span', { class: 'label live', text: `Live on ${env}`, title: `The latest successful deployment to ${env} contains this merge` }));
+  }
+  if (!chips.length) chips.push(el('span', { class: 'label', text: 'Not released yet', title: 'No release or successful deployment contains this merge yet. Checked every 15 minutes.' }));
+  return el('div', { class: 'release-line' }, chips);
+}
+
+// ---------- Comments view ----------
+
+let commentsFocus = null; // The PR to scroll to when the view opens from a row.
+let hideReplied = false;
+try { hideReplied = localStorage.getItem('mw.hideReplied') === '1'; } catch { /* default */ }
+
+const repliedLast = (t) => t.lastAuthor.toLowerCase() === String(current?.data?.viewer || '').toLowerCase();
+
+/** Your PRs with unresolved threads, most recent activity first. */
+function threadPrs() {
+  return current.data.prs
+    .filter((pr) => pr.relation === 'author' && (pr.threads || []).length)
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
+function renderCommentsTab() {
+  const on = feature('threads');
+  $('comments-tab').hidden = !on;
+  if (!on && view === 'comments') setView('prs');
+  const waiting = on ? threadPrs().flatMap((pr) => pr.threads).filter((t) => !repliedLast(t)).length : 0;
+  $('comments-count').textContent = waiting ? String(waiting) : '';
+  $('comments-tab').title = waiting ? `${waiting} review thread${waiting === 1 ? '' : 's'} waiting on your reply` : 'Unresolved review threads';
+}
+
+function renderComments() {
+  if (view !== 'comments') return;
+  const list = $('cm-list');
+  list.replaceChildren();
+  const prs = threadPrs();
+  const all = prs.flatMap((pr) => pr.threads);
+  const replied = all.filter(repliedLast).length;
+  $('cm-note').textContent = all.length
+    ? `${all.length} unresolved on ${plural(prs.length, 'pull request')}${replied ? ` · you replied last on ${replied}` : ''}`
+    : '';
+  if (!all.length) {
+    list.append(el('div', { class: 'empty' }, [
+      el('strong', { text: current.data.lastUpdated ? 'Nothing to address' : 'Loading' }),
+      document.createTextNode(current.data.lastUpdated ? 'Unresolved review threads on your pull requests appear here.' : '')
+    ]));
+    return;
+  }
+  for (const pr of prs) {
+    const threads = pr.threads.filter((t) => !hideReplied || !repliedLast(t));
+    if (!threads.length) continue;
+    const rule = pr.rules?.threadsResolved;
+    const card = el('section', { class: `panel cm-pr${pr.id === commentsFocus ? ' flash' : ''}`, 'data-id': pr.id }, [
+      el('div', { class: 'cm-head' }, [
+        el('button', { class: 'pr-title', type: 'button', text: pr.title, title: 'Open on GitHub', onclick: () => window.api.openPr(pr.url, pr.id) }),
+        el('span', { class: 'cm-meta', text: `${pr.repo.split('/').pop()} #${pr.number}` }),
+        rule ? el('span', { class: 'label stale', text: 'Must be resolved to merge', title: `The branch rules for ${pr.baseRef} require resolved review threads` }) : null
+      ]),
+      el('ol', { class: 'cm-threads' }, threads.map((t) => threadItem(pr, t)))
+    ]);
+    list.append(card);
+  }
+  if (commentsFocus) {
+    list.querySelector(`.cm-pr[data-id="${CSS.escape(commentsFocus)}"]`)?.scrollIntoView({ block: 'start' });
+    commentsFocus = null;
+  }
+}
+
+function threadItem(pr, t) {
+  const where = t.line ? `${t.path}:${t.line}` : t.path;
+  const mine = repliedLast(t);
+  const last = t.replies
+    ? `${t.replies} repl${t.replies === 1 ? 'y' : 'ies'} · last by ${mine ? 'you' : displayName(t.lastAuthor)} ${ago(t.lastAt)}`
+    : '';
+  return el('li', { class: `cm-thread${mine ? ' replied' : ''}` }, [
+    el('span', { class: 'act-icon' }, [icon('comment')]),
+    el('div', { class: 'cm-body' }, [
+      el('div', { class: 'cm-line' }, [
+        el('strong', { text: displayName(t.author), title: t.author }),
+        el('span', { class: 'cm-path', text: where, title: where }),
+        t.outdated ? el('span', { class: 'label', text: 'Outdated', title: 'The code this comment is on has changed since' }) : null,
+        el('span', { class: 'act-time', text: ago(t.createdAt) })
+      ]),
+      el('p', { class: 'cm-text', text: t.body || '(no text)' }),
+      el('div', { class: 'cm-foot' }, [
+        last ? el('span', { class: 'muted', text: last }) : el('span', { class: 'muted', text: 'No replies yet' }),
+        el('span', { class: 'spacer' }),
+        el('button', { class: 'text-btn', type: 'button', text: 'Open', onclick: () => window.api.openPr(t.url || pr.url, pr.id) }),
+        t.viewerCanResolve ? el('button', {
+          class: 'inline-action', type: 'button', text: 'Resolve',
+          title: 'Mark this thread as resolved on GitHub',
+          onclick: (e) => resolveThread(pr, t, e.currentTarget)
+        }) : null
+      ])
+    ])
+  ]);
+}
+
+async function resolveThread(pr, t, button) {
+  button.disabled = true;
+  const r = await window.api.resolveThread(pr.id, t.id);
+  if (r.ok) {
+    pr.threads = pr.threads.filter((x) => x.id !== t.id);
+    renderComments();
+    renderCommentsTab();
+    toast(`Resolved the thread on ${t.path}.`);
+  } else {
+    toast(`Could not resolve the thread: ${r.error}`, 'error');
+    button.disabled = false;
+  }
+}
+
+function showComments(prId) {
+  commentsFocus = prId || null;
+  setView('comments');
+}
+
+$('cm-hide-replied').checked = hideReplied;
+$('cm-hide-replied').addEventListener('change', (e) => {
+  hideReplied = e.target.checked;
+  try { localStorage.setItem('mw.hideReplied', hideReplied ? '1' : '0'); } catch { /* not saved */ }
+  renderComments();
+});
 
 // ---------- Side panel ----------
 
@@ -846,7 +1345,194 @@ function render() {
   renderFilters();
   renderList();
   renderSide();
+  renderCommentsTab();
+  renderComments();
+  $('open-standup').hidden = !feature('standup');
 }
+
+// ---------- Standup summary ----------
+
+/** Midnight at the start of the period the summary covers, in local time. */
+function standupStart(range) {
+  const d = new Date();
+  d.setHours(0, 0, 0, 0);
+  if (range === 'day') return new Date(Date.now() - 24 * 3600 * 1000);
+  if (range === 'week') { d.setDate(d.getDate() - 7); return d; }
+  // The last working day: Friday on Saturday, Sunday, and Monday; otherwise yesterday.
+  const back = { 0: 2, 1: 3, 6: 1 }[d.getDay()] || 1;
+  d.setDate(d.getDate() - back);
+  return d;
+}
+
+const prRef = (repo, number) => `${repo.split('/').pop()} #${number}`;
+const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+/** Plain text for a chat message: sections of "- repo #1: Title" lines. */
+function standupText(start, data) {
+  const since = start.getTime();
+  const after = (iso) => iso && new Date(iso).getTime() >= since;
+  const lines = [];
+  const section = (title, items) => {
+    if (!items.length) return;
+    lines.push('', title, ...items.map((i) => `- ${i}`));
+  };
+  const merged = (data.merged?.nodes || []).filter((n) => after(n.mergedAt));
+  const opened = (data.opened?.nodes || []).filter((n) => after(n.createdAt));
+  const verbs = { APPROVED: 'approved', CHANGES_REQUESTED: 'requested changes', COMMENTED: 'commented' };
+  const reviewed = (data.reviewed?.nodes || []).map((n) => {
+    const mine = (n.reviews?.nodes || []).filter((r) => after(r.submittedAt));
+    if (!mine.length) return null;
+    const last = mine[mine.length - 1];
+    return `${prRef(n.repository.nameWithOwner, n.number)}: ${n.title} (${verbs[last.state] || 'reviewed'})`;
+  }).filter(Boolean);
+  section('Merged', merged.map((n) => `${prRef(n.repository.nameWithOwner, n.number)}: ${n.title}`));
+  section('Opened', opened.map((n) => `${prRef(n.repository.nameWithOwner, n.number)}: ${n.title}${n.isDraft ? ' (draft)' : ''}`));
+  section('Reviewed', reviewed);
+  const mine = current.data.prs.filter((p) => p.relation === 'author' && p.blocked);
+  const onMe = mine.filter((p) => !(p.blocked.kind === 'reviewers' || (p.blocked.kind === 'ci' && !p.blocked.who.length)));
+  const onOthers = mine.filter((p) => !onMe.includes(p));
+  const reason = (p) => { const r = blockedReason(p); return r.charAt(0).toLowerCase() + r.slice(1); };
+  section('In progress', onMe.map((p) => `${prRef(p.repo, p.number)}: ${p.title} (${reason(p)})`));
+  section('Waiting on others', onOthers.map((p) => `${prRef(p.repo, p.number)}: ${p.title} (${reason(p)})`));
+  const day = start.toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' });
+  const head = `Since ${day}`;
+  return lines.length ? [head, ...lines].join('\n') : `${head}\n\nNo pull request activity.`;
+}
+
+async function loadStandup() {
+  const range = document.querySelector('input[name="standup-range"]:checked')?.value || 'workday';
+  const start = standupStart(range);
+  // GitHub's date search uses UTC days, so search from the day before and filter by time here.
+  const searchFrom = new Date(start.getTime() - 24 * 3600 * 1000);
+  $('standup-note').textContent = `From ${start.toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })} to now`;
+  $('standup-status').className = 'test-result';
+  $('standup-status').textContent = 'Loading…';
+  const r = await window.api.standup(ymd(searchFrom));
+  if (!r.ok) {
+    $('standup-status').className = 'test-result fail';
+    $('standup-status').textContent = r.error;
+    return;
+  }
+  $('standup-text').value = standupText(start, r.data);
+  $('standup-status').textContent = '';
+}
+
+$('open-standup').addEventListener('click', () => { $('standup').showModal(); loadStandup(); });
+for (const radio of document.querySelectorAll('input[name="standup-range"]')) radio.addEventListener('change', loadStandup);
+$('standup-copy').addEventListener('click', async () => {
+  const ok = await copyText($('standup-text').value);
+  $('standup-status').className = `test-result ${ok ? 'ok' : 'fail'}`;
+  $('standup-status').textContent = ok ? 'Copied' : 'Could not copy. Select the text and copy it.';
+});
+
+// ---------- Quick switcher ----------
+
+const sw = { fromHotkey: false, items: [], index: 0 };
+
+/** PRs matching the query: title, repository, number, or branch. Your turn first, then newest. */
+function switcherMatches(q) {
+  const words = q.toLowerCase().replace(/^#/, '').split(/\s+/).filter(Boolean);
+  return current.data.prs
+    .filter((pr) => {
+      const hay = `${pr.title} ${pr.repo} #${pr.number} ${pr.number} ${pr.headRef}`.toLowerCase();
+      return words.every((w) => hay.includes(w));
+    })
+    .sort((a, b) => (b.yourTurn - a.yourTurn) || b.updatedAt.localeCompare(a.updatedAt))
+    .slice(0, 12);
+}
+
+function renderSwitcher() {
+  sw.items = current ? switcherMatches($('sw-q').value) : [];
+  sw.index = Math.min(sw.index, Math.max(0, sw.items.length - 1));
+  const list = $('sw-list');
+  list.replaceChildren();
+  if (!sw.items.length) {
+    list.append(el('li', { class: 'sw-empty', text: current?.data?.lastUpdated ? 'No matching pull requests.' : 'Loading pull requests…' }));
+    $('sw-q').removeAttribute('aria-activedescendant');
+    return;
+  }
+  sw.items.forEach((pr, i) => {
+    const state = prState(pr);
+    const why = feature('blockedOn') && pr.blocked ? ` · ${blockedReason(pr)}` : '';
+    list.append(el('li', {
+      id: `sw-${i}`, role: 'option', class: `sw-item${i === sw.index ? ' active' : ''}`, 'aria-selected': String(i === sw.index),
+      onmousemove: () => { if (sw.index !== i) { sw.index = i; renderSwitcher(); } },
+      onclick: () => switcherAction('open')
+    }, [
+      el('span', { class: `pr-state ${state.cls}` }, [icon(state.icon)]),
+      el('div', { class: 'sw-text' }, [
+        el('div', { class: 'sw-title', text: pr.title }),
+        el('div', { class: 'sw-meta', text: `${prRef(pr.repo, pr.number)}${why}` })
+      ]),
+      current.unread[pr.id] ? el('span', { class: 'unread-dot', 'aria-label': 'New activity' }) : null
+    ]));
+  });
+  $('sw-q').setAttribute('aria-activedescendant', `sw-${sw.index}`);
+  $(`sw-${sw.index}`)?.scrollIntoView({ block: 'nearest' });
+}
+
+function openSwitcher(fromHotkey) {
+  if (!current || $('settings').open) return;
+  for (const d of document.querySelectorAll('dialog[open]')) if (d.id !== 'switcher') d.close();
+  sw.fromHotkey = !!fromHotkey;
+  sw.index = 0;
+  $('sw-q').value = '';
+  if (!$('switcher').open) $('switcher').showModal();
+  renderSwitcher();
+  $('sw-q').focus();
+}
+
+/** Closes the switcher. After it was opened from another app, the window goes away too. */
+function closeSwitcher(putAway) {
+  $('switcher').close();
+  if (putAway && sw.fromHotkey) window.api.hideWindow();
+  sw.fromHotkey = false;
+}
+
+async function switcherAction(kind) {
+  const pr = sw.items[sw.index];
+  if (!pr) return;
+  if (kind === 'open') { window.api.openPr(pr.url, pr.id); closeSwitcher(true); }
+  else if (kind === 'show') { sw.fromHotkey = false; closeSwitcher(false); focusPr(pr.id); }
+  else if (kind === 'copy') {
+    const ok = await copyText(pr.url);
+    toast(ok ? `Copied the link to #${pr.number}.` : 'Could not copy the link.', ok ? 'ok' : 'error');
+    closeSwitcher(true);
+  } else if (kind === 'snooze') { window.api.snooze(pr.id, '1h'); toast(`Snoozed #${pr.number} for 1 hour.`); renderSwitcher(); }
+  else if (kind === 'read') { window.api.markRead(pr.id); renderSwitcher(); }
+}
+
+$('sw-icon').append(icon('search'));
+$('sw-q').addEventListener('input', () => { sw.index = 0; renderSwitcher(); });
+$('switcher').addEventListener('keydown', (e) => {
+  const q = $('sw-q');
+  const noSelection = q.selectionStart === q.selectionEnd;
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    const n = sw.items.length;
+    if (n) sw.index = (sw.index + (e.key === 'ArrowDown' ? 1 : n - 1)) % n;
+    renderSwitcher();
+  } else if (e.key === 'Enter') {
+    e.preventDefault();
+    switcherAction(e.shiftKey ? 'show' : 'open');
+  } else if (e.key === 'Escape') {
+    e.preventDefault();
+    closeSwitcher(true);
+  } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && noSelection) {
+    e.preventDefault();
+    switcherAction('copy');
+  } else if (e.altKey && e.key.toLowerCase() === 's') {
+    e.preventDefault();
+    switcherAction('snooze');
+  } else if (e.altKey && e.key.toLowerCase() === 'm') {
+    e.preventDefault();
+    switcherAction('read');
+  }
+});
+// A click on the backdrop closes it.
+$('switcher').addEventListener('click', (e) => { if (e.target === $('switcher')) closeSwitcher(true); });
+$('open-switcher').addEventListener('click', () => openSwitcher(false));
+window.api.onSwitcher((fromHotkey) => openSwitcher(fromHotkey));
 
 // ---------- Settings dialog ----------
 
@@ -869,6 +1555,8 @@ function updateSettingsHints() {
   $('encryption-note').textContent = s.encryptionAvailable
     ? 'Stored encrypted in your system keychain.'
     : 'No system keychain is available, so the token is stored unencrypted.';
+  $('shortcut-row').hidden = !form.elements['features.quickSwitcher'].checked;
+  $('rainmeter-row').hidden = !form.elements['features.rainmeter'].checked;
   const v = Number(form.elements.intervalSeconds.value);
   $('interval-note').textContent = v && v < 60
     ? `Intervals under 60 seconds use more API requests. Range: ${s.minInterval}–${s.maxInterval}.`
@@ -944,6 +1632,10 @@ function openSettings() {
   setField('startAtLogin', s.startAtLogin);
   setField('closeToTray', s.closeToTray);
   setField('showRankings', s.showRankings);
+  for (const k of Object.keys(s.features || {})) setField(`features.${k}`, s.features[k]);
+  setField('switcherShortcut', s.switcherShortcut);
+  $('shortcut-note').className = '';
+  renderMuted();
   $('test-result').textContent = '';
   $('test-result').className = 'test-result';
   updateSettingsHints();
@@ -955,7 +1647,11 @@ function readForm() {
   const f = form.elements;
   const notify = {};
   for (const k of Object.keys(current.settings.notify)) notify[k] = f[`notify.${k}`].checked;
+  const features = {};
+  for (const k of Object.keys(current.settings.features || {})) if (f[`features.${k}`]) features[k] = f[`features.${k}`].checked;
   return {
+    features,
+    switcherShortcut: f.switcherShortcut.value.trim(),
     host: f.host.value,
     tokenSource: f.tokenSource.value,
     token: f.token.value,
@@ -998,8 +1694,53 @@ $('test').addEventListener('click', async () => {
 form.addEventListener('submit', async (e) => {
   e.preventDefault();
   if (!form.reportValidity()) return;
-  await window.api.saveSettings(readForm());
+  const saved = await window.api.saveSettings(readForm());
+  // A shortcut another app uses keeps Settings open, so you can pick another.
+  if (saved?.shortcutError) {
+    setField('switcherShortcut', saved.switcherShortcut);
+    $('shortcut-note').textContent = saved.shortcutError;
+    $('shortcut-note').className = 'fail-note';
+    form.elements.switcherShortcut.focus();
+    return;
+  }
   $('settings').close();
+});
+
+/** Muted repositories, each with an Unmute button that applies right away. */
+function renderMuted() {
+  const repos = current.settings.mutedRepos || [];
+  $('muted-group').hidden = !repos.length;
+  $('muted-list').replaceChildren(...repos.map((repo) => el('li', {}, [
+    el('span', { text: repo }),
+    el('button', {
+      type: 'button', class: 'text-btn', text: 'Unmute',
+      onclick: async () => {
+        await window.api.muteRepo(repo, false);
+        current.settings.mutedRepos = repos.filter((r) => r !== repo);
+        renderMuted();
+      }
+    })
+  ])));
+}
+
+$('rainmeter-install').addEventListener('click', async () => {
+  const note = $('rainmeter-note');
+  const button = $('rainmeter-install');
+  button.disabled = true;
+  note.className = '';
+  note.textContent = 'Installing…';
+  // The feed must be on for the skin to show anything, so save that first.
+  if (!current.settings.features.rainmeter) await window.api.saveSettings({ ...readForm(), features: { ...readForm().features, rainmeter: true } });
+  const r = await window.api.installRainmeterSkin().catch((err) => ({ ok: false, error: String(err) }));
+  button.disabled = false;
+  if (!r.ok) {
+    note.className = 'fail-note';
+    note.textContent = r.error;
+    return;
+  }
+  note.textContent = r.loaded
+    ? `Installed and loaded. The skin is at ${r.path}.`
+    : `Installed at ${r.path}. To show it, open Rainmeter, select Refresh all, then load Mergewatch.ini.`;
 });
 $('cancel').addEventListener('click', () => $('settings').close());
 
@@ -1014,16 +1755,20 @@ function setView(next) {
   for (const b of document.querySelectorAll('.view-switch button')) b.setAttribute('aria-selected', String(b.dataset.view === next));
   $('view-prs').hidden = next !== 'prs';
   $('view-analytics').hidden = next !== 'analytics';
-  // The poll status and refresh button belong to the PR list.
-  $('status').hidden = next !== 'prs';
-  $('refresh').hidden = next !== 'prs';
+  $('view-comments').hidden = next !== 'comments';
+  // The poll status and refresh button belong to the views built from each check.
+  $('status').hidden = next === 'analytics';
+  $('refresh').hidden = next === 'analytics';
   if (next === 'analytics' && window.AnalyticsView) window.AnalyticsView.show();
+  if (next === 'comments' && current) renderComments();
 }
 for (const b of document.querySelectorAll('.view-switch button')) b.addEventListener('click', () => setView(b.dataset.view));
 document.body.dataset.view = view;
 
 $('refresh').append(icon('refresh'));
 $('open-settings').append(icon('settings'));
+$('open-switcher').append(icon('search'));
+$('open-standup').append(icon('clipboard'));
 $('refresh').addEventListener('click', () => window.api.pollNow());
 $('open-settings').addEventListener('click', openSettings);
 $('error-settings').addEventListener('click', openSettings);
@@ -1052,6 +1797,10 @@ function selectRow(step) {
 const selectedPr = () => current?.data?.prs.find((p) => p.id === selectedId) || null;
 
 document.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
+    if (!$('settings').open) { e.preventDefault(); openSwitcher(false); }
+    return;
+  }
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   const typing = e.target.closest('input, select, textarea');
   if (e.key === 'Escape' && e.target === $('search')) { $('search').value = ''; $('search').blur(); renderList(); renderCommits(); return; }
@@ -1061,8 +1810,9 @@ document.addEventListener('keydown', (e) => {
   switch (e.key) {
     case '1': setView('prs'); break;
     case '2': setView('analytics'); break;
+    case '3': if (feature('threads')) setView('comments'); break;
     case 'r': case 'R':
-      if (view === 'prs') window.api.pollNow();
+      if (view !== 'analytics') window.api.pollNow();
       else document.getElementById('an-refresh').click();
       break;
     case '/': setView('prs'); $('search').focus(); break;
@@ -1091,6 +1841,7 @@ function accept(s) {
   setBusy('prs', !!s.polling);
   render();
   if ($('settings').open) renderUsage();
+  if ($('switcher').open) renderSwitcher();
   // Settings such as "Show my rank" also change the analytics view.
   if (view === 'analytics' && window.AnalyticsView) window.AnalyticsView.rerender();
 }

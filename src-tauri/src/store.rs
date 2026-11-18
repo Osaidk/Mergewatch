@@ -1,6 +1,7 @@
 //! Files in the app's data folder: settings, state, and the analytics cache. Writes go to a
 //! temporary file first, so a crash never leaves a half-written file.
 
+use crate::flaky::{Flaky, Seen};
 use crate::model::{Event, MergedPr, Snapshot};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -52,4 +53,8 @@ pub struct PersistState {
     pub quiet_queue: Vec<Event>,
     /// Your PRs merged within the Merged list's window, newest first.
     pub merged: Vec<MergedPr>,
+    /// Check results per PR on its latest commit, to spot flaky checks.
+    pub checks_seen: BTreeMap<String, Seen>,
+    /// Flaky counts by "owner/repo|check name".
+    pub flaky: BTreeMap<String, Flaky>,
 }

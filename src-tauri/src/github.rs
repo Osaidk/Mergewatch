@@ -1,7 +1,7 @@
 //! GitHub API access for github.com and GitHub Enterprise Server. The PR list uses one GraphQL
 //! request per check. Every request that reaches GitHub is counted by purpose.
 
-use crate::model::{Comment, FailedCheck, MergedPr, Pr, Review};
+use crate::model::{BranchRules, Comment, FailedCheck, MergedPr, Pr, Review, Thread};
 use crate::usage;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -110,12 +110,20 @@ async fn send(req: reqwest::RequestBuilder, url: &str, purpose: &str) -> Result<
         GhError::new(format!("Cannot reach {host}: {e}"))
     })?;
     usage::record(purpose);
+    // MW_LOG_REQUESTS=1 prints each request, for checking what a check costs.
+    if std::env::var("MW_LOG_REQUESTS").is_ok_and(|v| v == "1") {
+        eprintln!("{} {purpose} {} {url}", crate::time::now_iso(), res.status().as_u16());
+    }
     Ok(res)
 }
 
 /// Runs a GraphQL request and returns its data. With strict, any error fails, as changes must.
 pub async fn graphql(host: &str, token: &str, query: &str, variables: Value, purpose: &str, strict: bool) -> Result<Value, GhError> {
     let url = graphql_endpoint(host);
+    if std::env::var("MW_LOG_REQUESTS").is_ok_and(|v| v == "1") {
+        let first = query.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+        eprintln!("graphql: {}", first.chars().take(70).collect::<String>());
+    }
     let req = CLIENT.post(&url).bearer_auth(token).json(&json!({ "query": query, "variables": variables }));
     let res = send(req, &url, purpose).await?;
     match res.status().as_u16() {
@@ -132,40 +140,100 @@ pub async fn graphql(host: &str, token: &str, query: &str, variables: Value, pur
     Ok(body["data"].clone())
 }
 
-/// GET on a REST path. Returns the status and body; 202 means GitHub is still computing.
-pub async fn rest(host: &str, token: &str, path: &str, purpose: &str, accept: &str) -> Result<(u16, Value), GhError> {
-    let url = format!("{}{}", rest_base(host), path);
-    let req = CLIENT.get(&url).bearer_auth(token).header("Accept", accept);
-    let res = send(req, &url, purpose).await?;
+fn read_error(res: &reqwest::Response) -> Option<GhError> {
     match res.status().as_u16() {
-        401 => Err(GhError::new("GitHub rejected the token (401). Check the token or sign in again.")),
-        403 | 429 => Err(rate_limit_error(&res, "REST")),
-        status => {
-            let text = res.text().await.unwrap_or_default();
-            Ok((status, serde_json::from_str(&text).unwrap_or(Value::Null)))
-        }
+        401 => Some(GhError::new("GitHub rejected the token (401). Check the token or sign in again.")),
+        403 | 429 => Some(rate_limit_error(res, "REST")),
+        _ => None,
     }
 }
 
+/// GET on a REST path. Returns the status and body; 202 means GitHub is still computing.
+pub async fn rest(host: &str, token: &str, path: &str, purpose: &str, accept: &str) -> Result<(u16, Value), GhError> {
+    let (status, text) = rest_text(host, token, path, purpose, accept).await?;
+    Ok((status, serde_json::from_str(&text).unwrap_or(Value::Null)))
+}
+
+/// GET on a REST path, returning the body as text, such as a job log.
+pub async fn rest_text(host: &str, token: &str, path: &str, purpose: &str, accept: &str) -> Result<(u16, String), GhError> {
+    let url = format!("{}{}", rest_base(host), path);
+    let req = CLIENT.get(&url).bearer_auth(token).header("Accept", accept);
+    let res = send(req, &url, purpose).await?;
+    if let Some(e) = read_error(&res) {
+        return Err(e);
+    }
+    let status = res.status().as_u16();
+    Ok((status, res.text().await.unwrap_or_default()))
+}
+
+/// A REST change, such as POST or PUT. Fails unless GitHub answers with a 2xx status.
+pub async fn rest_send(host: &str, token: &str, method: reqwest::Method, path: &str, body: Value) -> Result<Value, GhError> {
+    let url = format!("{}{}", rest_base(host), path);
+    let req = CLIENT.request(method, &url).bearer_auth(token).header("Accept", "application/vnd.github+json").json(&body);
+    let res = send(req, &url, "action").await?;
+    let status = res.status().as_u16();
+    let text = res.text().await.unwrap_or_default();
+    let value: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    if (200..300).contains(&status) {
+        return Ok(value);
+    }
+    let message = value["message"].as_str().unwrap_or("").to_string();
+    Err(GhError::new(match status {
+        401 => "GitHub rejected the token (401). Check the token or sign in again.".to_string(),
+        403 | 404 if message.is_empty() => format!("GitHub refused the change ({status}). The token might not have write access."),
+        _ if message.is_empty() => format!("GitHub returned HTTP {status}."),
+        _ => format!("{message} ({status})."),
+    }))
+}
+
 const USER: &str = "login ... on User { id name }";
+
+/// Review threads for some PRs. GitHub prices a query by the most it could return, so threads
+/// inside the PR search would cost about 50 points per check. Asked separately, only for PRs that
+/// changed, they cost a point or two.
+const THREADS_QUERY: &str = r#"
+query($ids: [ID!]!) {
+  nodes(ids: $ids) { ... on PullRequest { id
+    reviewThreads(first: 50) { nodes {
+      id isResolved isOutdated path line viewerCanResolve
+      comments(first: 1) { totalCount nodes { bodyText createdAt url author { login } } }
+      latest: comments(last: 1) { nodes { createdAt author { login } } }
+    } }
+  } }
+}"#;
+
+/// Unresolved review threads for each PR, by PR ID, 20 PRs per request.
+pub async fn fetch_threads(host: &str, token: &str, ids: &[String]) -> Result<BTreeMap<String, Vec<Thread>>, GhError> {
+    let mut out = BTreeMap::new();
+    for chunk in ids.chunks(20) {
+        let data = graphql(host, token, THREADS_QUERY, json!({ "ids": chunk }), "check", false).await?;
+        for n in data["nodes"].as_array().into_iter().flatten() {
+            if let Some(id) = n["id"].as_str() {
+                out.insert(id.to_string(), open_threads(n));
+            }
+        }
+    }
+    Ok(out)
+}
 
 fn pr_fields() -> String {
     format!(
         r#"
   ... on PullRequest {{
-    id number title url isDraft state createdAt updatedAt reviewDecision mergeable viewerCanUpdate
-    additions deletions changedFiles headRefName baseRefName
+    id number title url isDraft state createdAt updatedAt reviewDecision mergeable mergeStateStatus viewerCanUpdate
+    additions deletions changedFiles headRefName baseRefName isCrossRepository
     repository {{ nameWithOwner }}
     author {{ {USER} }}
+    labels(first: 10) {{ nodes {{ name }} }}
     comments(last: 30) {{ totalCount nodes {{ id createdAt url author {{ {USER} }} }} }}
-    reviews(last: 30) {{ totalCount nodes {{ id state submittedAt url author {{ {USER} }} comments {{ totalCount }} }} }}
-    reviewRequests(first: 10) {{ nodes {{ requestedReviewer {{ ... on User {{ id login name }} ... on Team {{ teamName: name }} }} }} }}
+    reviews(last: 30) {{ totalCount nodes {{ id state submittedAt url author {{ {USER} }} comments {{ totalCount }} commit {{ oid }} }} }}
+    reviewRequests(first: 10) {{ nodes {{ asCodeOwner requestedReviewer {{ ... on User {{ id login name }} ... on Team {{ teamName: name }} }} }} }}
     timelineItems(itemTypes: [REVIEW_REQUESTED_EVENT], last: 20) {{ nodes {{ ... on ReviewRequestedEvent {{
       createdAt requestedReviewer {{ ... on User {{ login }} ... on Team {{ teamName: name }} }}
     }} }} }}
     commits(last: 1) {{ nodes {{ commit {{ oid committedDate messageHeadline author {{ name user {{ login }} }} statusCheckRollup {{ state contexts(first: 30) {{ nodes {{
       __typename
-      ... on CheckRun {{ name conclusion status detailsUrl }}
+      ... on CheckRun {{ name conclusion status detailsUrl databaseId }}
       ... on StatusContext {{ context state targetUrl }}
     }} }} }} }} }} }}
   }}"#
@@ -190,6 +258,7 @@ query($ids: [ID!]!) {
   nodes(ids: $ids) { ... on PullRequest {
     id number title url state merged mergedAt headRefName baseRefName repository { nameWithOwner }
     mergedBy { login ... on User { name } }
+    mergeCommit { oid }
   } }
 }"#;
 
@@ -217,6 +286,19 @@ fn collect_ids(ids: &mut BTreeMap<String, String>, actor: &Value) {
 
 const FAILED_CHECK: [&str; 6] = ["FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "ERROR"];
 
+/// The workflow run and job IDs from a GitHub Actions link such as
+/// ".../actions/runs/1333444/job/2884858".
+pub fn actions_ids(url: &str) -> (Option<i64>, Option<i64>) {
+    let number_after = |marker: &str| -> Option<i64> {
+        let rest = &url[url.find(marker)? + marker.len()..];
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        digits.parse().ok()
+    };
+    let run = number_after("/actions/runs/");
+    let job = number_after("/job/").or_else(|| number_after("/jobs/"));
+    (run, job.filter(|_| run.is_some()))
+}
+
 /// Failed checks on the latest commit, without duplicates.
 pub fn failed_checks(rollup: &Value) -> Vec<FailedCheck> {
     let mut out: Vec<FailedCheck> = Vec::new();
@@ -227,10 +309,75 @@ pub fn failed_checks(rollup: &Value) -> Vec<FailedCheck> {
         }
         let name = c["name"].as_str().or(c["context"].as_str()).unwrap_or("Check").to_string();
         let url = c["detailsUrl"].as_str().or(c["targetUrl"].as_str()).map(str::to_string);
-        let check = FailedCheck { name, url };
-        if !out.contains(&check) {
-            out.push(check);
+        if out.iter().any(|x| x.name == name && x.url == url) {
+            continue;
         }
+        let (run_id, job_id) = url.as_deref().map(actions_ids).unwrap_or((None, None));
+        out.push(FailedCheck { name, url, run_id, job_id, flaky: 0 });
+    }
+    out
+}
+
+/// Each check's state on the latest commit: SUCCESS, FAILURE, or PENDING. Skipped and neutral
+/// checks count as passing.
+pub fn check_states(rollup: &Value) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for c in rollup["contexts"]["nodes"].as_array().into_iter().flatten() {
+        let (name, state) = if c["__typename"] == "CheckRun" {
+            let state = match (c["status"].as_str(), c["conclusion"].as_str()) {
+                (Some("COMPLETED"), Some(st)) if FAILED_CHECK.contains(&st) => "FAILURE",
+                (Some("COMPLETED"), _) => "SUCCESS",
+                _ => "PENDING",
+            };
+            (c["name"].as_str(), state)
+        } else {
+            let state = match c["state"].as_str() {
+                Some("SUCCESS") => "SUCCESS",
+                Some(st) if FAILED_CHECK.contains(&st) => "FAILURE",
+                _ => "PENDING",
+            };
+            (c["context"].as_str(), state)
+        };
+        if let Some(name) = name {
+            out.insert(name.to_string(), state.to_string());
+        }
+    }
+    out
+}
+
+/// Collapses whitespace and shortens text to about `max` characters.
+pub fn shorten(text: &str, max: usize) -> String {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() <= max {
+        return flat;
+    }
+    let cut: String = flat.chars().take(max).collect();
+    format!("{}…", cut.trim_end())
+}
+
+/// Unresolved review threads, oldest first.
+pub fn open_threads(node: &Value) -> Vec<Thread> {
+    let mut out = Vec::new();
+    for t in node["reviewThreads"]["nodes"].as_array().into_iter().flatten() {
+        if t["isResolved"].as_bool().unwrap_or(true) {
+            continue;
+        }
+        let first = &t["comments"]["nodes"][0];
+        let latest = &t["latest"]["nodes"][0];
+        out.push(Thread {
+            id: s(&t["id"]),
+            path: s(&t["path"]),
+            line: t["line"].as_i64(),
+            author: first["author"]["login"].as_str().unwrap_or("ghost").into(),
+            body: shorten(first["bodyText"].as_str().unwrap_or(""), 240),
+            url: opt(&first["url"]),
+            created_at: s(&first["createdAt"]),
+            last_author: latest["author"]["login"].as_str().unwrap_or("ghost").into(),
+            last_at: s(&latest["createdAt"]),
+            replies: (t["comments"]["totalCount"].as_i64().unwrap_or(1) - 1).max(0),
+            outdated: t["isOutdated"].as_bool().unwrap_or(false),
+            viewer_can_resolve: t["viewerCanResolve"].as_bool().unwrap_or(false),
+        });
     }
     out
 }
@@ -267,17 +414,23 @@ pub fn normalize_pr(node: &Value, relation: &str) -> Pr {
             submitted_at: opt(&r["submittedAt"]),
             url: opt(&r["url"]),
             comment_count: r["comments"]["totalCount"].as_i64().unwrap_or(0),
+            commit_oid: opt(&r["commit"]["oid"]),
         }
     }).collect();
     let mut requested = Vec::new();
+    let mut code_owners = Vec::new();
     for n in node["reviewRequests"]["nodes"].as_array().into_iter().flatten() {
         let who = &n["requestedReviewer"];
         collect_people(&mut people, who);
         collect_ids(&mut user_ids, who);
         if let Some(name) = who["login"].as_str().or(who["teamName"].as_str()) {
             requested.push(name.to_string());
+            if n["asCodeOwner"].as_bool().unwrap_or(false) {
+                code_owners.push(name.to_string());
+            }
         }
     }
+    let labels = node["labels"]["nodes"].as_array().into_iter().flatten().filter_map(|l| l["name"].as_str().map(str::to_string)).collect();
     let commit = &node["commits"]["nodes"][0]["commit"];
     let rollup = &commit["statusCheckRollup"];
     Pr {
@@ -299,6 +452,12 @@ pub fn normalize_pr(node: &Value, relation: &str) -> Pr {
         last_commit_message: s(&commit["messageHeadline"]),
         last_commit_author: commit["author"]["user"]["login"].as_str().or(commit["author"]["name"].as_str()).unwrap_or("").to_string(),
         mergeable: node["mergeable"].as_str().unwrap_or("UNKNOWN").into(),
+        merge_state: node["mergeStateStatus"].as_str().unwrap_or("UNKNOWN").into(),
+        cross_repo: node["isCrossRepository"].as_bool().unwrap_or(false),
+        labels,
+        code_owners,
+        threads: open_threads(node),
+        check_states: check_states(rollup),
         additions: node["additions"].as_i64().unwrap_or(0),
         deletions: node["deletions"].as_i64().unwrap_or(0),
         changed_files: node["changedFiles"].as_i64().unwrap_or(0),
@@ -374,6 +533,8 @@ pub fn merged_from(node: &Value) -> Option<MergedPr> {
         merged_by: node["mergedBy"]["login"].as_str().map(str::to_string),
         head_ref: s(&node["headRefName"]),
         base_ref: s(&node["baseRefName"]),
+        merge_commit: opt(&node["mergeCommit"]["oid"]),
+        ..Default::default()
     })
 }
 
@@ -383,6 +544,7 @@ query($q: String!) {
     nodes { ... on PullRequest {
       id number title url mergedAt headRefName baseRefName repository { nameWithOwner }
       mergedBy { login ... on User { name } }
+      mergeCommit { oid }
     } }
   }
 }"#;
@@ -426,6 +588,228 @@ pub async fn set_draft(host: &str, token: &str, pr_id: &str, draft: bool) -> Res
     graphql(host, token, query, json!({ "pr": pr_id }), "action", true).await.map(|_| ())
 }
 
+const RESOLVE_THREAD: &str = r#"
+mutation($id: ID!) { resolveReviewThread(input: { threadId: $id }) { thread { id isResolved } } }"#;
+const RETARGET: &str = r#"
+mutation($pr: ID!, $base: String!) { updatePullRequest(input: { pullRequestId: $pr, baseRefName: $base }) { pullRequest { id baseRefName } } }"#;
+
+pub async fn resolve_thread(host: &str, token: &str, thread_id: &str) -> Result<(), GhError> {
+    graphql(host, token, RESOLVE_THREAD, json!({ "id": thread_id }), "action", true).await.map(|_| ())
+}
+
+/// Changes the branch a PR merges into.
+pub async fn retarget(host: &str, token: &str, pr_id: &str, base: &str) -> Result<(), GhError> {
+    graphql(host, token, RETARGET, json!({ "pr": pr_id, "base": base }), "action", true).await.map(|_| ())
+}
+
+/// Merges the base branch into the PR's branch, as the Update branch button on GitHub does.
+/// expected_head makes GitHub refuse when someone pushed since the last check.
+pub async fn update_branch(host: &str, token: &str, repo: &str, number: i64, expected_head: Option<&str>) -> Result<(), GhError> {
+    let body = match expected_head {
+        Some(sha) => json!({ "expected_head_sha": sha }),
+        None => json!({}),
+    };
+    rest_send(host, token, reqwest::Method::PUT, &format!("/repos/{repo}/pulls/{number}/update-branch"), body).await.map(|_| ())
+}
+
+/// Runs the failed jobs of a GitHub Actions workflow run again.
+pub async fn rerun_failed(host: &str, token: &str, repo: &str, run_id: i64) -> Result<(), GhError> {
+    rest_send(host, token, reqwest::Method::POST, &format!("/repos/{repo}/actions/runs/{run_id}/rerun-failed-jobs"), json!({})).await.map(|_| ())
+}
+
+// ---------- Behind the base branch ----------
+
+/// A PR to compare with its base branch.
+pub struct BehindQuery {
+    pub id: String,
+    pub repo: String,
+    pub base: String,
+    pub head: String,
+}
+
+/// How many commits each PR's branch is behind its base, in one request. Branches in forks
+/// aren't supported and are left out by the caller.
+pub async fn fetch_behind(host: &str, token: &str, list: &[BehindQuery]) -> Result<BTreeMap<String, i64>, GhError> {
+    let mut out = BTreeMap::new();
+    if list.is_empty() {
+        return Ok(out);
+    }
+    let mut params = Vec::new();
+    let mut fields = Vec::new();
+    let mut vars = serde_json::Map::new();
+    for (i, q) in list.iter().enumerate() {
+        let Some((owner, name)) = q.repo.split_once('/') else { continue };
+        params.push(format!("$o{i}: String!, $n{i}: String!, $b{i}: String!, $h{i}: String!"));
+        fields.push(format!("p{i}: repository(owner: $o{i}, name: $n{i}) {{ ref(qualifiedName: $b{i}) {{ compare(headRef: $h{i}) {{ behindBy }} }} }}"));
+        vars.insert(format!("o{i}"), json!(owner));
+        vars.insert(format!("n{i}"), json!(name));
+        vars.insert(format!("b{i}"), json!(format!("refs/heads/{}", q.base)));
+        vars.insert(format!("h{i}"), json!(q.head));
+    }
+    let query = format!("query({}) {{ {} }}", params.join(", "), fields.join("\n"));
+    let data = graphql(host, token, &query, Value::Object(vars), "check", false).await?;
+    for (i, q) in list.iter().enumerate() {
+        if let Some(n) = data[format!("p{i}")]["ref"]["compare"]["behindBy"].as_i64() {
+            out.insert(q.id.clone(), n);
+        }
+    }
+    Ok(out)
+}
+
+// ---------- Branch rules ----------
+
+/// Combines the active rules for a branch. Several rulesets can apply; the strictest wins.
+pub fn rules_from(list: &Value) -> BranchRules {
+    let mut r = BranchRules::default();
+    for rule in list.as_array().into_iter().flatten() {
+        if rule["type"] != "pull_request" {
+            continue;
+        }
+        let p = &rule["parameters"];
+        r.required_approvals = r.required_approvals.max(p["required_approving_review_count"].as_i64().unwrap_or(0));
+        r.code_owners |= p["require_code_owner_review"].as_bool().unwrap_or(false);
+        r.threads_resolved |= p["required_review_thread_resolution"].as_bool().unwrap_or(false);
+    }
+    r
+}
+
+/// The rulesets that apply to a branch. Anyone who can read the repository can see them.
+pub async fn fetch_rules(host: &str, token: &str, repo: &str, branch: &str) -> Result<BranchRules, GhError> {
+    let branch: String = branch.chars().map(|c| if c.is_ascii_alphanumeric() || "-_./".contains(c) { c.to_string() } else { format!("%{:02X}", c as u32) }).collect();
+    let (status, body) = rest(host, token, &format!("/repos/{repo}/rules/branches/{branch}"), "check", "application/vnd.github+json").await?;
+    if status == 200 { Ok(rules_from(&body)) } else { Ok(BranchRules::default()) }
+}
+
+// ---------- Failed check details ----------
+
+/// Strips terminal color codes and the timestamp GitHub puts at the start of each log line.
+pub fn clean_log_line(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                for n in chars.by_ref() {
+                    if n.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    let trimmed = out.trim_end_matches('\r');
+    // "2026-11-18T15:04:05.1234567Z message"
+    let bytes = trimmed.as_bytes();
+    if bytes.len() > 20 && bytes[4] == b'-' && bytes[10] == b'T' {
+        if let Some(space) = trimmed.find(' ') {
+            if trimmed[..space].ends_with('Z') {
+                return trimmed[space + 1..].to_string();
+            }
+        }
+    }
+    trimmed.to_string()
+}
+
+/// The part of a job log worth reading: the lines before and including the first error, or the
+/// end of the log when no line is marked as an error. At most `max` lines.
+pub fn log_excerpt(log: &str, max: usize) -> String {
+    let lines: Vec<String> = log
+        .lines()
+        .map(clean_log_line)
+        .filter(|l| !l.starts_with("##[group]") && !l.starts_with("##[endgroup]") && !l.trim().is_empty())
+        .collect();
+    let first_error = lines.iter().position(|l| l.contains("##[error]"));
+    let (start, end) = match first_error {
+        Some(i) => {
+            let last_error = lines.iter().rposition(|l| l.contains("##[error]")).unwrap_or(i);
+            let end = (last_error + 1).min(i + max);
+            (end.saturating_sub(max), end)
+        }
+        None => (lines.len().saturating_sub(max), lines.len()),
+    };
+    lines[start..end].iter().map(|l| l.replace("##[error]", "Error: ")).collect::<Vec<_>>().join("\n")
+}
+
+/// A failed GitHub Actions job: the step that failed and the useful part of its log.
+pub async fn job_details(host: &str, token: &str, repo: &str, job_id: i64) -> Result<Value, GhError> {
+    let (status, job) = rest(host, token, &format!("/repos/{repo}/actions/jobs/{job_id}"), "other", "application/vnd.github+json").await?;
+    if status != 200 {
+        return Err(GhError::new(format!("GitHub could not find job {job_id} ({status}).")));
+    }
+    let step = job["steps"].as_array().into_iter().flatten().find(|s| s["conclusion"] == "failure").and_then(|s| s["name"].as_str()).map(str::to_string);
+    let (log_status, log) = rest_text(host, token, &format!("/repos/{repo}/actions/jobs/{job_id}/logs"), "other", "application/vnd.github+json").await?;
+    let excerpt = if log_status == 200 { log_excerpt(&log, 40) } else { String::new() };
+    Ok(json!({
+        "step": step,
+        "excerpt": excerpt,
+        "logAvailable": log_status == 200,
+        "jobName": job["name"],
+        "runAttempt": job["run_attempt"],
+    }))
+}
+
+// ---------- Standup ----------
+
+const STANDUP_QUERY: &str = r#"
+query($merged: String!, $opened: String!, $reviewed: String!, $login: String!) {
+  merged: search(query: $merged, type: ISSUE, first: 50) { nodes { ... on PullRequest { number title url mergedAt repository { nameWithOwner } } } }
+  opened: search(query: $opened, type: ISSUE, first: 50) { nodes { ... on PullRequest { number title url createdAt isDraft repository { nameWithOwner } } } }
+  reviewed: search(query: $reviewed, type: ISSUE, first: 50) { nodes { ... on PullRequest {
+    number title url repository { nameWithOwner }
+    reviews(author: $login, last: 20) { nodes { state submittedAt } }
+  } } }
+}"#;
+
+/// Your merged, opened, and reviewed PRs since a date (YYYY-MM-DD), for the standup summary.
+pub async fn standup(host: &str, token: &str, login: &str, since: &str) -> Result<Value, GhError> {
+    graphql(host, token, STANDUP_QUERY, json!({
+        "merged": format!("is:pr author:@me is:merged merged:>={since}"),
+        "opened": format!("is:pr author:@me created:>={since}"),
+        "reviewed": format!("is:pr reviewed-by:@me -author:@me updated:>={since}"),
+        "login": login,
+    }), "other", false).await
+}
+
+// ---------- Release tracker ----------
+
+/// The latest releases and deployments of each repository, in one request.
+pub async fn fetch_release_targets(host: &str, token: &str, repos: &[String]) -> Result<BTreeMap<String, Value>, GhError> {
+    let mut out = BTreeMap::new();
+    if repos.is_empty() {
+        return Ok(out);
+    }
+    let mut params = Vec::new();
+    let mut fields = Vec::new();
+    let mut vars = serde_json::Map::new();
+    for (i, repo) in repos.iter().enumerate() {
+        let Some((owner, name)) = repo.split_once('/') else { continue };
+        params.push(format!("$o{i}: String!, $n{i}: String!"));
+        fields.push(format!(
+            "r{i}: repository(owner: $o{i}, name: $n{i}) {{
+  releases(first: 10, orderBy: {{ field: CREATED_AT, direction: DESC }}) {{ nodes {{ tagName isDraft publishedAt tagCommit {{ oid }} }} }}
+  deployments(last: 20) {{ nodes {{ environment commitOid createdAt latestStatus {{ state }} }} }}
+}}"
+        ));
+        vars.insert(format!("o{i}"), json!(owner));
+        vars.insert(format!("n{i}"), json!(name));
+    }
+    let query = format!("query({}) {{ {} }}", params.join(", "), fields.join("\n"));
+    let data = graphql(host, token, &query, Value::Object(vars), "check", false).await?;
+    for (i, repo) in repos.iter().enumerate() {
+        out.insert(repo.clone(), data[format!("r{i}")].clone());
+    }
+    Ok(out)
+}
+
+/// Whether `target` contains `commit`: the comparison from commit to target is ahead or equal.
+pub async fn contains_commit(host: &str, token: &str, repo: &str, commit: &str, target: &str) -> Result<bool, GhError> {
+    let (status, body) = rest(host, token, &format!("/repos/{repo}/compare/{commit}...{target}?per_page=1"), "check", "application/vnd.github+json").await?;
+    Ok(status == 200 && matches!(body["status"].as_str(), Some("ahead" | "identical")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -451,6 +835,61 @@ mod tests {
         let names: Vec<String> = failed_checks(&rollup).into_iter().map(|c| c.name).collect();
         assert_eq!(names, vec!["build", "ci/jenkins"]);
         assert!(failed_checks(&Value::Null).is_empty());
+    }
+
+    #[test]
+    fn actions_links_give_run_and_job() {
+        assert_eq!(actions_ids("https://gh/o/r/actions/runs/1333444/job/2884858"), (Some(1333444), Some(2884858)));
+        assert_eq!(actions_ids("https://gh/o/r/actions/runs/12/jobs/34?pr=1"), (Some(12), Some(34)));
+        assert_eq!(actions_ids("https://ci.example.edu/job/build/7"), (None, None));
+    }
+
+    #[test]
+    fn check_states_normalize() {
+        let rollup = json!({ "contexts": { "nodes": [
+            { "__typename": "CheckRun", "name": "build", "status": "COMPLETED", "conclusion": "FAILURE" },
+            { "__typename": "CheckRun", "name": "lint", "status": "COMPLETED", "conclusion": "SKIPPED" },
+            { "__typename": "CheckRun", "name": "test", "status": "IN_PROGRESS" },
+            { "__typename": "StatusContext", "context": "ci/jenkins", "state": "ERROR" }
+        ] } });
+        let s = check_states(&rollup);
+        assert_eq!(s["build"], "FAILURE");
+        assert_eq!(s["lint"], "SUCCESS");
+        assert_eq!(s["test"], "PENDING");
+        assert_eq!(s["ci/jenkins"], "FAILURE");
+    }
+
+    #[test]
+    fn threads_keep_unresolved_only() {
+        let node = json!({ "reviewThreads": { "nodes": [
+            { "id": "T1", "isResolved": false, "path": "src/a.rs", "line": 12, "viewerCanResolve": true,
+              "comments": { "totalCount": 3, "nodes": [{ "bodyText": "Please   rename\nthis", "createdAt": "2026-11-17T10:00:00Z", "url": "u", "author": { "login": "rh" } }] },
+              "latest": { "nodes": [{ "createdAt": "2026-11-17T12:00:00Z", "author": { "login": "me" } }] } },
+            { "id": "T2", "isResolved": true }
+        ] } });
+        let t = open_threads(&node);
+        assert_eq!(t.len(), 1);
+        assert_eq!(t[0].body, "Please rename this");
+        assert_eq!((t[0].replies, t[0].last_author.as_str(), t[0].line), (2, "me", Some(12)));
+        assert_eq!(shorten("abcdef", 3), "abc…");
+    }
+
+    #[test]
+    fn rules_take_the_strictest() {
+        let list = json!([
+            { "type": "deletion", "parameters": null },
+            { "type": "pull_request", "parameters": { "required_approving_review_count": 1, "required_review_thread_resolution": true, "require_code_owner_review": false } },
+            { "type": "pull_request", "parameters": { "required_approving_review_count": 2, "require_code_owner_review": true } }
+        ]);
+        assert_eq!(rules_from(&list), BranchRules { required_approvals: 2, code_owners: true, threads_resolved: true });
+        assert_eq!(rules_from(&Value::Null), BranchRules::default());
+    }
+
+    #[test]
+    fn log_excerpt_finds_the_error() {
+        let log = "2026-11-18T15:04:05.1234567Z ##[group]Run make\n2026-11-18T15:04:05.2Z \u{1b}[31mcompiling\u{1b}[0m\n2026-11-18T15:04:06.0Z ##[error]Process completed with exit code 2.\n2026-11-18T15:04:07.0Z Post job cleanup.";
+        assert_eq!(log_excerpt(log, 40), "compiling\nError: Process completed with exit code 2.");
+        assert_eq!(log_excerpt("a\nb\nc", 2), "b\nc");
     }
 
     #[test]

@@ -22,6 +22,8 @@ pub struct Review {
     pub submitted_at: Option<String>,
     pub url: Option<String>,
     pub comment_count: i64,
+    /// The commit the review was left on, for "changes since my review".
+    pub commit_oid: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -29,6 +31,49 @@ pub struct Review {
 pub struct FailedCheck {
     pub name: String,
     pub url: Option<String>,
+    /// For GitHub Actions: the workflow run and job, from the check's link.
+    pub run_id: Option<i64>,
+    pub job_id: Option<i64>,
+    /// How many times this check failed and then passed on the same commit, in the last 30 days.
+    pub flaky: i64,
+}
+
+/// An unresolved review thread on your PR.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Thread {
+    pub id: String,
+    pub path: String,
+    pub line: Option<i64>,
+    pub author: String,
+    /// The first comment, shortened.
+    pub body: String,
+    pub url: Option<String>,
+    pub created_at: String,
+    /// Who wrote the latest comment, and when.
+    pub last_author: String,
+    pub last_at: String,
+    pub replies: i64,
+    pub outdated: bool,
+    pub viewer_can_resolve: bool,
+}
+
+/// Branch rules for a PR's base branch, from the repository's rulesets.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct BranchRules {
+    pub required_approvals: i64,
+    pub code_owners: bool,
+    pub threads_resolved: bool,
+}
+
+/// Who a PR waits on. kind: you, reviewers, ci, conflict, draft, merge, or none.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Blocked {
+    pub kind: String,
+    pub who: Vec<String>,
+    pub reason: String,
 }
 
 /// A reviewer to ask again after a push: login and GraphQL node ID.
@@ -63,6 +108,20 @@ pub struct Pr {
     pub last_commit_author: String,
     /// MERGEABLE, CONFLICTING, or UNKNOWN.
     pub mergeable: String,
+    /// GitHub's merge state: BEHIND, BLOCKED, CLEAN, DIRTY, DRAFT, UNSTABLE, and others.
+    pub merge_state: String,
+    /// Commits on the base branch that this branch doesn't have yet. None when unknown.
+    pub behind_by: Option<i64>,
+    /// The head branch is in a fork.
+    pub cross_repo: bool,
+    pub labels: Vec<String>,
+    /// Requested reviewers asked as code owners.
+    pub code_owners: Vec<String>,
+    pub threads: Vec<Thread>,
+    pub rules: Option<BranchRules>,
+    /// Check name to state on the latest commit: SUCCESS, FAILURE, or PENDING. Kept in the engine.
+    #[serde(skip)]
+    pub check_states: BTreeMap<String, String>,
     pub additions: i64,
     pub deletions: i64,
     pub changed_files: i64,
@@ -87,6 +146,11 @@ pub struct Pr {
     pub stale: bool,
     pub ready_to_merge: bool,
     pub re_review: Vec<ReReview>,
+    /// Current approvals, one per reviewer.
+    pub approvals: i64,
+    pub blocked: Option<Blocked>,
+    /// On a PR you review: a link to the changes since your last review.
+    pub since_review_url: Option<String>,
 }
 
 /// Something new on a PR. Events from one person on one PR group into one, with counts by kind.
@@ -139,6 +203,11 @@ pub struct MergedPr {
     pub merged_by: Option<String>,
     pub head_ref: String,
     pub base_ref: String,
+    pub merge_commit: Option<String>,
+    /// The first release tag that contains the merge, when the release tracker found one.
+    pub released_in: Option<String>,
+    /// Deployment environments whose latest successful deployment contains the merge.
+    pub deployed_to: Vec<String>,
 }
 
 /// What the app already saw on a PR, to tell new activity from old.

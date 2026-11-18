@@ -1,9 +1,8 @@
 //! Commands the window calls, through the window.api object that src/bridge.js provides.
 
 use crate::engine::{Engine, PrChange};
-use crate::github;
 use crate::settings::{self, Settings};
-use crate::store;
+use crate::{feed, github, shortcut, store};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use tauri::{AppHandle, State};
@@ -24,12 +23,25 @@ pub async fn save_settings(app: AppHandle, engine: Eng<'_>, input: Value) -> Res
     }
     let has_token = settings::read_token().is_some();
     apply_start_at_login(&app, next.start_at_login);
+    let mut next = next;
+    // An unusable shortcut keeps the one that worked, and Settings says why.
+    let shortcut_error = shortcut::apply(&app, &next).err();
+    if shortcut_error.is_some() && next.switcher_shortcut != current.switcher_shortcut {
+        next.switcher_shortcut = current.switcher_shortcut.clone();
+        let _ = shortcut::apply(&app, &next);
+    }
+    if !next.features.rainmeter {
+        feed::remove(&engine.dir);
+    }
     let host_changed = github::normalize_host(&next.host) != github::normalize_host(&current.host);
     {
         let mut i = engine.lock();
         // A longer Merged window needs a new search to fill in older merges.
         if next.merged_days != current.merged_days {
             i.last_merged_search = 0;
+        }
+        if next.features.releases && !current.features.releases {
+            i.last_release_check = 0;
         }
         i.settings = next.clone();
         i.has_token = has_token;
@@ -38,8 +50,92 @@ pub async fn save_settings(app: AppHandle, engine: Eng<'_>, input: Value) -> Res
         }
     }
     engine.save_settings_file(&next);
+    engine.update_tray(); // Writes the Rainmeter feed right away when it was just turned on.
     engine.poll_now();
-    Ok(settings::public_view(&next, has_token))
+    let mut view = settings::public_view(&next, has_token);
+    view["shortcutError"] = json!(shortcut_error);
+    Ok(view)
+}
+
+/// Writes the Rainmeter skin into Rainmeter's skins folder and asks Rainmeter to load it.
+#[tauri::command]
+pub async fn install_rainmeter_skin(app: AppHandle, engine: Eng<'_>) -> Result<Value, String> {
+    use tauri::Manager;
+    let Some(skins) = feed::skins_dir(app.path().document_dir().ok()) else {
+        return Ok(json!({ "ok": false, "error": "Rainmeter's skins folder wasn't found. Install Rainmeter first." }));
+    };
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let illustro = skins.join("illustro").join("@Resources").join("Background.png").is_file();
+    let text = feed::skin_ini(&feed::status_path(&engine.dir), &exe, illustro);
+    let path = feed::write_skin(&skins, &text).map_err(|e| format!("Could not write the skin: {e}"))?;
+    engine.update_tray();
+    // Rainmeter finds new skins after a refresh, then loads this one.
+    let loaded = match feed::rainmeter_exe() {
+        Some(rm) => tauri::async_runtime::spawn_blocking(move || {
+            let run = |args: &[&str]| std::process::Command::new(&rm).args(args).status().is_ok_and(|s| s.success());
+            let refreshed = run(&["!RefreshApp"]);
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            refreshed && run(&["!ActivateConfig", "Mergewatch", "Mergewatch.ini"])
+        })
+        .await
+        .unwrap_or(false),
+        None => false,
+    };
+    Ok(json!({ "ok": true, "path": path.to_string_lossy(), "loaded": loaded }))
+}
+
+#[tauri::command]
+pub fn mute_repo(engine: Eng<'_>, repo: String, muted: bool) {
+    engine.mute_repo(&repo, muted);
+}
+
+#[tauri::command]
+pub fn save_views(engine: Eng<'_>, views: Value) -> Value {
+    engine.save_views(&views)
+}
+
+#[tauri::command]
+pub async fn check_details(engine: Eng<'_>, pr_id: String) -> Result<Value, String> {
+    Ok(engine.check_details(&pr_id).await)
+}
+
+#[tauri::command]
+pub async fn standup(engine: Eng<'_>, since: String) -> Result<Value, String> {
+    Ok(engine.standup(&since).await)
+}
+
+#[tauri::command]
+pub async fn update_branch(engine: Eng<'_>, pr_id: String) -> Result<Value, String> {
+    Ok(engine.change_pr(&pr_id, PrChange::UpdateBranch).await)
+}
+
+#[tauri::command]
+pub async fn retarget(engine: Eng<'_>, pr_id: String, base: String) -> Result<Value, String> {
+    Ok(engine.change_pr(&pr_id, PrChange::Retarget(base)).await)
+}
+
+#[tauri::command]
+pub async fn resolve_thread(engine: Eng<'_>, pr_id: String, thread_id: String) -> Result<Value, String> {
+    Ok(engine.change_pr(&pr_id, PrChange::ResolveThread(thread_id)).await)
+}
+
+#[tauri::command]
+pub async fn rerun_failed(engine: Eng<'_>, pr_id: String, run_id: i64) -> Result<Value, String> {
+    Ok(engine.change_pr(&pr_id, PrChange::Rerun(run_id)).await)
+}
+
+/// Puts the window away after the quick switcher was used from another app: closes it to the
+/// tray, or minimizes it when the app doesn't keep running in the tray.
+#[tauri::command]
+pub fn hide_window(app: AppHandle, engine: Eng<'_>) {
+    use tauri::Manager;
+    if let Some(w) = app.get_webview_window(crate::window::MAIN) {
+        if engine.lock().settings.close_to_tray {
+            let _ = w.close();
+        } else {
+            let _ = w.minimize();
+        }
+    }
 }
 
 fn apply_start_at_login(app: &AppHandle, enabled: bool) {

@@ -71,6 +71,60 @@ impl Default for QuietHours {
     }
 }
 
+/// Optional features. Each can be turned off in Settings. The ones that add little for most
+/// people, or need setup, start off.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Features {
+    /// Branches behind their base, merge conflicts, and the Update branch button.
+    pub conflicts: bool,
+    /// Unresolved review threads and the Comments view.
+    pub threads: bool,
+    /// Failed check logs, Re-run failed jobs, and flaky check detection.
+    pub ci_details: bool,
+    pub standup: bool,
+    pub blocked_on: bool,
+    /// Approval progress against branch rules, and code owners.
+    pub approvals: bool,
+    pub since_review: bool,
+    pub stacked: bool,
+    pub quick_switcher: bool,
+    pub rainmeter: bool,
+    pub releases: bool,
+}
+
+impl Default for Features {
+    fn default() -> Self {
+        Features {
+            conflicts: true,
+            threads: true,
+            ci_details: true,
+            standup: true,
+            blocked_on: true,
+            approvals: true,
+            since_review: true,
+            stacked: true,
+            quick_switcher: true,
+            rainmeter: false,
+            releases: false,
+        }
+    }
+}
+
+/// A custom tab in the PR list. Empty lists match everything.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SavedView {
+    pub id: String,
+    pub name: String,
+    pub repos: Vec<String>,
+    pub labels: Vec<String>,
+    pub authors: Vec<String>,
+    pub text: String,
+}
+
+pub const DEFAULT_SHORTCUT: &str = "Ctrl+Shift+Alt+M";
+
 /// Analytics blocks: order, hidden blocks, and width overrides. Empty means the default layout.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
@@ -98,6 +152,12 @@ pub struct Settings {
     pub close_to_tray: bool,
     pub show_rankings: bool,
     pub analytics_layout: Layout,
+    pub features: Features,
+    pub saved_views: Vec<SavedView>,
+    /// Repositories (owner/name) that send no notifications.
+    pub muted_repos: Vec<String>,
+    /// The global shortcut that opens the quick switcher, such as "Ctrl+Shift+Alt+M".
+    pub switcher_shortcut: String,
 }
 
 impl Default for Settings {
@@ -116,8 +176,64 @@ impl Default for Settings {
             close_to_tray: true,
             show_rankings: true,
             analytics_layout: Layout::default(),
+            features: Features::default(),
+            saved_views: Vec::new(),
+            muted_repos: Vec::new(),
+            switcher_shortcut: DEFAULT_SHORTCUT.into(),
         }
     }
+}
+
+fn clean_text(v: &Value, max: usize) -> String {
+    v.as_str().unwrap_or("").trim().chars().filter(|c| !c.is_control()).take(max).collect()
+}
+
+fn clean_list(v: &Value, max_items: usize) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for s in v.as_array().into_iter().flatten() {
+        let s = clean_text(s, 100);
+        if !s.is_empty() && !out.contains(&s) && out.len() < max_items {
+            out.push(s);
+        }
+    }
+    out
+}
+
+/// Keeps up to 20 views with a short ID made of letters and digits, and a name.
+pub fn sanitize_views(input: &Value) -> Vec<SavedView> {
+    let mut out: Vec<SavedView> = Vec::new();
+    for v in input.as_array().into_iter().flatten() {
+        let id = clean_text(&v["id"], 16);
+        let name = clean_text(&v["name"], 40);
+        if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric()) || name.is_empty() || out.iter().any(|x| x.id == id) {
+            continue;
+        }
+        out.push(SavedView {
+            id,
+            name,
+            repos: clean_list(&v["repos"], 50),
+            labels: clean_list(&v["labels"], 50),
+            authors: clean_list(&v["authors"], 50),
+            text: clean_text(&v["text"], 100),
+        });
+        if out.len() == 20 {
+            break;
+        }
+    }
+    out
+}
+
+/// A repository name such as "owner/name", or None.
+pub fn clean_repo(v: &str) -> Option<String> {
+    let v = v.trim();
+    let ok = v.len() <= 140 && v.split('/').count() == 2 && v.chars().all(|c| c.is_ascii_alphanumeric() || "-_./".contains(c));
+    ok.then(|| v.to_string())
+}
+
+/// Keys joined with +, such as "Ctrl+Shift+Alt+M". The shortcut module checks it fully.
+fn clean_shortcut(v: &Value, fallback: &str) -> String {
+    let s = clean_text(v, 40);
+    if !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '+') { s } else { fallback.to_string() }
 }
 
 fn valid_time(v: &str, fallback: &str) -> String {
@@ -167,6 +283,20 @@ pub fn apply_form(current: &Settings, input: &Value) -> (Settings, Option<String
         }
         notify = serde_json::from_value(as_json).unwrap_or_default();
     }
+    let mut features = current.features.clone();
+    if let Some(map) = input["features"].as_object() {
+        let mut as_json = serde_json::to_value(&features).unwrap_or(json!({}));
+        for (k, v) in map {
+            if let (Some(b), true) = (v.as_bool(), as_json.get(k).is_some()) {
+                as_json[k] = json!(b);
+            }
+        }
+        features = serde_json::from_value(as_json).unwrap_or_default();
+    }
+    let muted_repos = match input["mutedRepos"].as_array() {
+        Some(list) => list.iter().filter_map(Value::as_str).filter_map(clean_repo).take(200).collect(),
+        None => current.muted_repos.clone(),
+    };
     let q = &input["quietHours"];
     let quiet = QuietHours {
         enabled: bool_or(&q["enabled"], current.quiet_hours.enabled),
@@ -192,6 +322,10 @@ pub fn apply_form(current: &Settings, input: &Value) -> (Settings, Option<String
         close_to_tray: bool_or(&input["closeToTray"], current.close_to_tray),
         show_rankings: bool_or(&input["showRankings"], current.show_rankings),
         analytics_layout: current.analytics_layout.clone(),
+        features,
+        saved_views: current.saved_views.clone(),
+        muted_repos,
+        switcher_shortcut: clean_shortcut(&input["switcherShortcut"], &current.switcher_shortcut),
     };
     let token = if bool_or(&input["clearToken"], false) {
         Some(String::new())
@@ -266,5 +400,35 @@ mod tests {
         assert_eq!(l.order, vec!["summary", "heat"]);
         assert_eq!(l.hidden, vec!["load"]);
         assert_eq!(l.sizes, BTreeMap::from([("trend".to_string(), "full".to_string())]));
+    }
+
+    #[test]
+    fn features_merge_and_extras_start_off() {
+        let d = Settings::default();
+        assert!(d.features.threads && d.features.quick_switcher);
+        assert!(!d.features.rainmeter && !d.features.releases);
+        let (s, _) = apply_form(&d, &json!({
+            "features": { "threads": false, "releases": true, "bogus": true },
+            "mutedRepos": ["o/r", "bad repo", "o/r/x"], "switcherShortcut": "Ctrl+Alt+K"
+        }));
+        assert!(!s.features.threads && s.features.releases && s.features.conflicts);
+        assert_eq!(s.muted_repos, vec!["o/r"]);
+        assert_eq!(s.switcher_shortcut, "Ctrl+Alt+K");
+        let (s2, _) = apply_form(&s, &json!({ "switcherShortcut": "Ctrl+<script>" }));
+        assert_eq!(s2.switcher_shortcut, "Ctrl+Alt+K");
+        assert_eq!(s2.muted_repos, vec!["o/r"]); // Unchanged when the form leaves it out.
+    }
+
+    #[test]
+    fn views_are_cleaned() {
+        let v = sanitize_views(&json!([
+            { "id": "a1", "name": " Firmware ", "repos": ["o/fw", "o/fw", ""], "labels": [], "text": "x" },
+            { "id": "a1", "name": "Duplicate" },
+            { "id": "bad id", "name": "Bad" },
+            { "id": "b2", "name": "" }
+        ]));
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].name, "Firmware");
+        assert_eq!(v[0].repos, vec!["o/fw"]);
     }
 }

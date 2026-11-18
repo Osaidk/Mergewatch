@@ -14,11 +14,14 @@
       <nav class="view-switch" role="tablist" aria-label="View">
         <button type="button" role="tab" data-view="prs" aria-selected="true">Pull requests</button>
         <button type="button" role="tab" data-view="analytics" aria-selected="false">Analytics</button>
+        <button type="button" role="tab" data-view="comments" aria-selected="false" id="comments-tab">Comments<span class="count" id="comments-count"></span></button>
       </nav>
     </div>
     <div class="appbar-right">
       <span id="account" class="account"></span>
       <span id="status" class="status" role="status"></span>
+      <button id="open-switcher" type="button" class="icon-btn" title="Quick switcher (Ctrl+K)" aria-label="Quick switcher"></button>
+      <button id="open-standup" type="button" class="icon-btn" title="Standup summary" aria-label="Standup summary"></button>
       <button id="refresh" type="button" class="icon-btn" title="Check now" aria-label="Check now"></button>
       <button id="open-settings" type="button" class="icon-btn" title="Settings (,)" aria-label="Settings"></button>
     </div>
@@ -154,14 +157,107 @@
     <p class="footnote" id="an-notes"></p>
   </main>
 
+  <!-- Unresolved review threads on your pull requests. -->
+  <main class="comments-view" id="view-comments" hidden>
+    <div class="cm-toolbar">
+      <label class="check"><input type="checkbox" id="cm-hide-replied"> Hide threads where you replied last</label>
+      <span class="spacer"></span>
+      <span class="muted-note" id="cm-note"></span>
+    </div>
+    <div class="cm-list" id="cm-list"></div>
+  </main>
+
   <div id="tooltip" class="tooltip" role="tooltip" hidden></div>
+
+  <dialog id="switcher" class="switcher" aria-label="Quick switcher">
+    <div class="sw-input">
+      <span class="sw-icon" id="sw-icon"></span>
+      <input id="sw-q" type="search" placeholder="Jump to a pull request" aria-label="Search pull requests" autocomplete="off" spellcheck="false"
+             role="combobox" aria-controls="sw-list" aria-expanded="true">
+    </div>
+    <ul id="sw-list" class="sw-list" role="listbox" aria-label="Pull requests"></ul>
+    <div class="sw-foot">
+      <span><kbd>Enter</kbd> Open on GitHub</span>
+      <span><kbd>Shift</kbd>+<kbd>Enter</kbd> Show here</span>
+      <span><kbd>Ctrl</kbd>+<kbd>C</kbd> Copy link</span>
+      <span><kbd>Alt</kbd>+<kbd>S</kbd> Snooze 1 hour</span>
+      <span><kbd>Alt</kbd>+<kbd>M</kbd> Mark read</span>
+    </div>
+  </dialog>
+
+  <dialog id="standup" aria-labelledby="standup-title">
+    <form method="dialog" id="standup-form">
+      <div class="dialog-head"><h2 id="standup-title">Standup summary</h2></div>
+      <div class="dialog-body">
+        <div class="row standup-range">
+          <span class="row-label">Covering</span>
+          <span class="row-control">
+            <span class="segmented" role="radiogroup" aria-label="Covering">
+              <label><input type="radio" name="standup-range" value="workday" checked><span>Last working day</span></label>
+              <label><input type="radio" name="standup-range" value="day"><span>24 hours</span></label>
+              <label><input type="radio" name="standup-range" value="week"><span>7 days</span></label>
+            </span>
+            <small id="standup-note"></small>
+          </span>
+        </div>
+        <textarea id="standup-text" class="standup-text" rows="16" spellcheck="false" aria-label="Standup summary"></textarea>
+        <small class="standup-hint">Edit the text before you copy it. Mergewatch doesn't send it anywhere.</small>
+      </div>
+      <div class="dialog-foot">
+        <span id="standup-status" class="test-result" aria-live="polite"></span>
+        <span class="spacer"></span>
+        <button class="btn" value="close">Close</button>
+        <button id="standup-copy" type="button" class="btn primary">Copy</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="view-dialog" aria-labelledby="view-title">
+    <form id="view-form" method="dialog">
+      <div class="dialog-head"><h2 id="view-title">New view</h2></div>
+      <div class="dialog-body">
+        <section class="group">
+          <label class="row">
+            <span class="row-label">Name</span>
+            <span class="row-control"><input name="name" type="text" required maxlength="40" autocomplete="off"></span>
+          </label>
+          <div class="row">
+            <span class="row-label">Repositories</span>
+            <span class="row-control"><span class="pick" id="view-repos"></span></span>
+          </div>
+          <div class="row">
+            <span class="row-label">Labels</span>
+            <span class="row-control"><span class="pick" id="view-labels"></span></span>
+          </div>
+          <div class="row">
+            <span class="row-label">Authors</span>
+            <span class="row-control"><span class="pick" id="view-authors"></span></span>
+          </div>
+          <label class="row">
+            <span class="row-label">Contains</span>
+            <span class="row-control">
+              <input name="text" type="text" maxlength="100" autocomplete="off" spellcheck="false">
+              <small>Matches titles, repositories, and branch names. Leave a section empty to include everything.</small>
+            </span>
+          </label>
+        </section>
+      </div>
+      <div class="dialog-foot">
+        <button id="view-delete" type="button" class="btn danger">Delete view</button>
+        <span class="spacer"></span>
+        <button id="view-cancel" type="button" class="btn">Cancel</button>
+        <button type="submit" class="btn primary">Save</button>
+      </div>
+    </form>
+  </dialog>
 
   <dialog id="shortcuts" aria-labelledby="shortcuts-title">
     <form method="dialog">
       <div class="dialog-head"><h2 id="shortcuts-title">Keyboard shortcuts</h2></div>
       <div class="dialog-body">
         <dl class="keys">
-          <dt><kbd>1</kbd> <kbd>2</kbd></dt><dd>Pull requests, Analytics</dd>
+          <dt><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd></dt><dd>Pull requests, Analytics, Comments</dd>
+          <dt><kbd>Ctrl</kbd>+<kbd>K</kbd></dt><dd>Quick switcher. The shortcut in Settings opens it from any app.</dd>
           <dt><kbd>R</kbd></dt><dd>Refresh</dd>
           <dt><kbd>/</kbd></dt><dd>Search pull requests</dd>
           <dt><kbd>J</kbd> <kbd>K</kbd></dt><dd>Next or previous pull request</dd>
@@ -185,6 +281,7 @@
         <nav class="tabs" id="filters" role="tablist" aria-label="Filter pull requests"></nav>
         <div class="list-tools">
           <input id="search" type="search" placeholder="Search" aria-label="Search by title or repository">
+          <button id="edit-view" type="button" class="btn" hidden>Edit view</button>
           <button id="group-toggle" type="button" class="btn toggle" aria-pressed="false" title="Group by repository (G)">Group by repo</button>
           <select id="sort" aria-label="Sort">
             <option value="updated">Recently updated</option>
@@ -343,6 +440,43 @@
           </div>
           <div class="usage-meter" id="usage-meter" role="meter" aria-label="GitHub points used this hour" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="usage-meter-fill"></span></div>
           <small class="usage-note" id="usage-note"></small>
+        </section>
+
+        <section class="group">
+          <h3>Features</h3>
+          <small>Turn off what you don't use. Extras start off.</small>
+          <label class="check"><input type="checkbox" name="features.conflicts"> Conflicts and out-of-date branches, with <strong>Update branch</strong></label>
+          <label class="check"><input type="checkbox" name="features.threads"> Unresolved review threads and the <strong>Comments</strong> view</label>
+          <label class="check"><input type="checkbox" name="features.ciDetails"> Failed check logs, re-runs, and flaky checks</label>
+          <label class="check"><input type="checkbox" name="features.blockedOn"> Who each pull request waits on</label>
+          <label class="check"><input type="checkbox" name="features.approvals"> Approval progress and code owners, from branch rules</label>
+          <label class="check"><input type="checkbox" name="features.sinceReview"> Changes since your last review</label>
+          <label class="check"><input type="checkbox" name="features.stacked"> Stacked pull requests</label>
+          <label class="check"><input type="checkbox" name="features.standup"> Standup summary</label>
+          <label class="check"><input type="checkbox" name="features.quickSwitcher"> Quick switcher from any app</label>
+          <label class="row indent" id="shortcut-row">
+            <span class="row-label">Shortcut</span>
+            <span class="row-control">
+              <input name="switcherShortcut" type="text" autocomplete="off" spellcheck="false" placeholder="Ctrl+Shift+Alt+M">
+              <small id="shortcut-note">Works in any app. Inside Mergewatch, <kbd>Ctrl</kbd>+<kbd>K</kbd> also opens it.</small>
+            </span>
+          </label>
+          <label class="check"><input type="checkbox" name="features.rainmeter"> Rainmeter feed <span class="tag">Extra</span></label>
+          <div class="row indent" id="rainmeter-row">
+            <span class="row-label"></span>
+            <span class="row-control">
+              <span><button type="button" class="btn" id="rainmeter-install">Install Rainmeter skin</button></span>
+              <small id="rainmeter-note">Counts from each check go to a file that a Rainmeter skin shows. Uses no extra GitHub requests.</small>
+            </span>
+          </div>
+          <label class="check"><input type="checkbox" name="features.releases"> Release tracker <span class="tag">Extra</span></label>
+          <small class="indent-note">Shows which merged pull requests reached a release or a deployment. Uses a few requests every 15 minutes.</small>
+        </section>
+
+        <section class="group" id="muted-group" hidden>
+          <h3>Muted repositories</h3>
+          <small>No notifications from these. Unmuting takes effect right away.</small>
+          <ul class="muted-list" id="muted-list"></ul>
         </section>
 
         <section class="group">

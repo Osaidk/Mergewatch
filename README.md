@@ -109,15 +109,82 @@ select its heading:
 
 Each section shows 8 entries at first. Select **Show all** to see the rest.
 
+## Unblocking tools
+
+These features target the usual reasons a PR stalls. Each one can be turned off
+in **Settings** > **Features**. Two extras, the Rainmeter feed and the release
+tracker, start off.
+
+- **Conflicts and out-of-date branches:** A PR whose branch conflicts with its
+  base shows **Resolve on GitHub**, which opens GitHub's conflict editor. A
+  branch that is behind its base shows how many commits behind it is, and
+  **Update branch** merges the base into it on GitHub, like the button on the PR
+  page. Mergewatch compares branches every 10 minutes and after each push.
+- **Comments:** A third view, **Comments**, lists the unresolved review threads
+  on your PRs, with the reviewer, the file and line, and the start of the
+  comment. Threads where you replied last are dimmed, and **Hide threads where
+  you replied last** hides them. **Resolve** marks a thread as resolved on
+  GitHub. The tab's count is the number of threads waiting on your reply. A row
+  with unresolved threads shows a count; select it to jump to them.
+- **Failed check details:** **Details** under a PR's failed checks shows, for
+  each GitHub Actions job, the step that failed and the log lines up to the
+  first error. **Re-run failed jobs** runs them again. A check that failed and
+  then passed on the same commit in the last 30 days is marked **flaky**.
+- **Blocked on:** A chip on each row says who the next step waits on, such as
+  **On you**, **On Reed Hamilton**, or **On CI**. Hover over it for the reason,
+  such as "Update the branch" or "Needs 1 more approval".
+- **Approval progress:** When a repository's branch rules require two or more
+  approvals, the row shows progress, such as **1 of 2 approvals**. Code owners
+  who still need to review are listed. Rules come from the repository's
+  rulesets, which anyone who can read the repository can see. Mergewatch reads
+  them once an hour per branch.
+- **Changes since your review:** On a PR that requests your review, **Changes
+  since your review** opens the diff from the commit you last reviewed to the
+  latest commit.
+- **Stacked PRs:** A PR that merges into another open PR's branch shows
+  **Stacked on #N**, and the lower PR lists the ones stacked on it. When the
+  lower PR merges, the upper one shows **Change base to main**, or whichever
+  branch the lower PR merged into.
+- **Saved views:** Select **+** after the tabs to save a tab that filters by
+  repository, label, author, or text. To change or delete it, select the tab,
+  then **Edit view**.
+- **Mute a repository:** The row's **⋯** menu has **Mute all of** *repository*,
+  which stops notifications from every PR in it. Muted repositories are listed
+  in **Settings**, where you can unmute them.
+- **Standup summary:** The clipboard button in the app bar opens a summary of
+  your last working day: PRs merged, opened, and reviewed, what's on you, and
+  what waits on others. Edit it, then select **Copy**. On a Monday, the last
+  working day is Friday.
+- **Quick switcher:** Press **Ctrl+Shift+Alt+M** in any app, or **Ctrl+K** in
+  Mergewatch, to search your PRs by title, repository, number, or branch. Press
+  **Enter** to open the PR on GitHub, **Shift+Enter** to show it in Mergewatch,
+  **Ctrl+C** to copy its link, **Alt+S** to snooze it for 1 hour, or **Alt+M**
+  to mark it as read. Opened from another app, the window goes back to the tray
+  when you're done. To use a different shortcut, change it in **Settings**.
+- **Rainmeter feed (extra):** After each check, Mergewatch writes counts to a
+  small file: your turn, failing checks, ready to merge, waiting on review,
+  unread, and the PR that has waited longest for a review. **Install Rainmeter
+  skin** in **Settings** adds a skin styled like Rainmeter's illustro skins and
+  loads it. Select the skin's title to open Mergewatch. The feed sends no GitHub
+  requests.
+- **Release tracker (extra):** Each entry in the **Merged** list shows the first
+  release that contains it, such as **Released in v1.2**, and the environments
+  whose latest successful deployment contains it, such as **Live on
+  production**. Mergewatch checks every 15 minutes.
+
 ## How it works
 
 The app polls GitHub. It doesn't use webhooks, so it needs no admin rights on
 your repositories, no changes to them, and no inbound network access.
 
-Each check is one GraphQL request that costs about 3 points of GitHub's
-5,000-point hourly limit, or about 6 when it includes PRs that request your
-review. The merged-PR search adds about 4 points an hour. At the default
-60-second interval, the app uses about 185 points per hour. Your own comments
+Each check is one GraphQL request that costs about 4 points of GitHub's
+5,000-point hourly limit, or about 7 when it includes PRs that request your
+review. Review threads are fetched in a separate request, only for your PRs
+that changed since the last check, for about 1 point. Branch comparisons run
+every 10 minutes, and the merged-PR search and the release tracker every 15
+minutes, about 1 point each. Branch rules come from the REST API, which has its
+own limit, once an hour per branch. At the default 60-second interval, the app
+uses about 250 points per hour. Your own comments
 and reviews never produce notifications. If GitHub's rate limit runs low, the
 app waits until the limit resets.
 
@@ -146,7 +213,8 @@ Shortcuts work when you're not typing in a field.
 
 | Key | Action |
 |---|---|
-| **1**, **2** | Show **Pull requests** or **Analytics** |
+| **1**, **2**, **3** | Show **Pull requests**, **Analytics**, or **Comments** |
+| **Ctrl+K** | Open the quick switcher. Your shortcut in **Settings**, by default **Ctrl+Shift+Alt+M**, opens it from any app. |
 | **R** | Refresh |
 | **/** | Search pull requests |
 | **J**, **K** | Select the next or previous pull request |
@@ -174,6 +242,8 @@ Shortcuts work when you're not typing in a field.
 | **Quiet hours** | Hours, and optionally whole weekends, when notifications are held for one summary. |
 | **Usage** | Read-only. Requests sent in the last hour and the last 24 hours, by purpose, and GitHub's points left this hour. Counts restart when the app restarts. |
 | **Show my rank in each repository** | Shows or hides ranks in **Where you work**. |
+| **Features** | Turns each tool in [Unblocking tools](#unblocking-tools) on or off, sets the quick switcher's shortcut, and installs the Rainmeter skin. The Rainmeter feed and the release tracker start off; the rest start on. |
+| **Muted repositories** | Repositories you muted from a row's menu. Appears when there are any. **Unmute** takes effect right away. |
 | **Start when I sign in** | Starts the app in the tray when you sign in to your computer. |
 | **Keep running in the tray when the window closes** | Closing the window leaves the app in the tray. To quit, use the tray menu. |
 
@@ -184,6 +254,8 @@ Shortcuts work when you're not typing in a field.
 | Settings, history, analytics cache | `%APPDATA%\dev.mergewatch.app` | `~/Library/Application Support/dev.mergewatch.app` | `~/.local/share/dev.mergewatch.app` |
 | Web view data | `%LOCALAPPDATA%\dev.mergewatch.app\EBWebView` | Managed by macOS | `~/.local/share/dev.mergewatch.app` |
 | Saved access token | Windows Credential Manager | Keychain | Secret Service |
+| Rainmeter feed, when on | `%APPDATA%\dev.mergewatch.app\rainmeter\status.txt` | Not available | Not available |
+| Rainmeter skin, after you install it | `Mergewatch\Mergewatch.ini` in Rainmeter's skins folder | Not available | Not available |
 
 ## How analytics are counted
 
@@ -312,6 +384,9 @@ they're set.
 
 - **`MW_USER_DATA`:** Uses a different folder for settings and history.
 - **`MW_NO_NOTIFY`:** When set to `1`, sends no notifications.
+- **`MW_LOG_REQUESTS`:** When set to `1`, prints each GitHub request to standard
+  error: the first line of each GraphQL query, then the time, purpose, status,
+  and URL. Use it to check what a change costs.
 - **`MW_TEST_NOTIFICATION`:** When set to `1`, sends one notification about the
   first PR shortly after the app starts.
 - **`MW_CLICK`:** Clicks the element with this ID 15 seconds after the window

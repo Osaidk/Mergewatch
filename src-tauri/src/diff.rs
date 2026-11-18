@@ -412,7 +412,7 @@ mod tests {
         Comment { id: id.into(), author: author.into(), created_at: "2026-11-17T12:00:00Z".into(), url: Some("u".into()) }
     }
     fn review(id: &str, state: &str, author: &str, count: i64, at: &str, url: &str) -> Review {
-        Review { id: id.into(), state: state.into(), author: author.into(), comment_count: count, submitted_at: Some(at.into()), url: Some(url.into()) }
+        Review { id: id.into(), state: state.into(), author: author.into(), comment_count: count, submitted_at: Some(at.into()), url: Some(url.into()), commit_oid: None }
     }
     fn seed(p: &Pr) -> BTreeMap<String, Snapshot> {
         compute_events(None, std::slice::from_ref(p), "me", true).snapshot
