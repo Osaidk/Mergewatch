@@ -1,0 +1,4 @@
+node_modules/
+# Rust build output normally goes to a local cache folder (see scripts/run.js).
+src-tauri/target/
+src-tauri/gen/

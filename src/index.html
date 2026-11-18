@@ -1,0 +1,331 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <!-- Tauri applies the content security policy from tauri.conf.json, including its IPC channel. -->
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mergewatch</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="appbar">
+    <div class="appbar-title">
+      <span class="brand"><img src="assets/icon.png" alt="" width="20" height="20">Mergewatch</span>
+      <nav class="view-switch" role="tablist" aria-label="View">
+        <button type="button" role="tab" data-view="prs" aria-selected="true">Pull requests</button>
+        <button type="button" role="tab" data-view="analytics" aria-selected="false">Analytics</button>
+      </nav>
+    </div>
+    <div class="appbar-right">
+      <span id="account" class="account"></span>
+      <span id="status" class="status" role="status"></span>
+      <button id="refresh" type="button" class="icon-btn" title="Check now" aria-label="Check now"></button>
+      <button id="open-settings" type="button" class="icon-btn" title="Settings (,)" aria-label="Settings"></button>
+    </div>
+    <div id="progress" class="progress" aria-hidden="true"></div>
+  </header>
+
+  <div id="error" class="notice" role="alert" hidden>
+    <span id="error-text"></span>
+    <button id="error-settings" type="button" class="text-btn">Open settings</button>
+  </div>
+
+  <main class="analytics" id="view-analytics" hidden>
+    <div class="an-toolbar">
+      <span class="segmented" role="radiogroup" aria-label="Date range">
+        <label><input type="radio" name="an-range" value="30"><span>30 days</span></label>
+        <label><input type="radio" name="an-range" value="90" checked><span>90 days</span></label>
+        <label><input type="radio" name="an-range" value="365"><span>1 year</span></label>
+      </span>
+      <span class="spacer"></span>
+      <span id="an-status" class="status" role="status"></span>
+      <button id="an-customize-btn" type="button" class="btn toggle" aria-pressed="false" title="Arrange, hide, or resize blocks">Customize</button>
+      <button id="an-export" type="button" class="btn">Export CSV</button>
+      <button id="an-refresh" type="button" class="icon-btn" title="Reload analytics" aria-label="Reload analytics"></button>
+    </div>
+
+    <div id="an-error" class="notice" role="alert" hidden><span id="an-error-text"></span></div>
+
+    <div class="an-customize" id="an-customize" hidden>
+      <span>Drag blocks to arrange them, or use the arrow buttons. Hidden blocks don't load their data.</span>
+      <span class="spacer"></span>
+      <button id="an-layout-reset" type="button" class="btn">Reset layout</button>
+      <button id="an-layout-done" type="button" class="btn primary">Done</button>
+    </div>
+
+    <!-- Each block can be moved, hidden, or resized in Customize mode. data-size is the default width. -->
+    <div class="an-grid" id="an-grid">
+      <div class="an-block" data-block="summary" data-label="Summary" data-size="full">
+        <section class="tiles" id="an-tiles" aria-label="Summary"></section>
+      </div>
+
+      <figure class="an-block panel chart-card" data-block="commits" data-label="Commits per week" data-size="half">
+        <figcaption class="chart-head">
+          <h2>Commits per week</h2>
+        </figcaption>
+        <div class="chart" id="chart-commits"></div>
+        <details class="chart-data"><summary>Show data</summary><div id="table-commits"></div></details>
+      </figure>
+
+      <figure class="an-block panel chart-card" data-block="prs" data-label="Pull requests per week" data-size="half">
+        <figcaption class="chart-head">
+          <h2>Pull requests per week</h2>
+          <span class="legend">
+            <span class="key"><span class="swatch s1"></span>Opened</span>
+            <span class="key"><span class="swatch s2"></span>Merged</span>
+          </span>
+        </figcaption>
+        <div class="chart" id="chart-prs"></div>
+        <details class="chart-data"><summary>Show data</summary><div id="table-prs"></div></details>
+      </figure>
+
+      <figure class="an-block panel chart-card" data-block="trend" data-label="Review times by week" data-size="half">
+        <figcaption class="chart-head">
+          <h2>Review times by week</h2>
+          <span class="legend">
+            <span class="key"><span class="swatch s1"></span>First review</span>
+            <span class="key"><span class="swatch s2"></span>Merge</span>
+          </span>
+        </figcaption>
+        <div class="chart" id="chart-trend"></div>
+        <details class="chart-data"><summary>Show data</summary><div id="table-trend"></div></details>
+      </figure>
+
+      <section class="an-block panel chart-card" data-block="sizes" data-label="Size and time to merge" data-size="half" aria-labelledby="sizes-title">
+        <div class="chart-head">
+          <h2 id="sizes-title">Size and time to merge</h2>
+          <span class="muted-note" id="sizes-sub"></span>
+        </div>
+        <ol class="bars metric-bars" id="an-sizes"></ol>
+      </section>
+
+      <section class="an-block panel heat-card" data-block="heat" data-label="Activity by day" data-size="full" aria-labelledby="heat-title">
+        <div class="panel-head">
+          <h2 id="heat-title">Activity by day</h2>
+          <span class="muted-note" id="heat-sub"></span>
+        </div>
+        <div class="heat-wrap" id="an-heat"></div>
+        <details class="chart-data"><summary>Show data</summary><div id="table-heat"></div></details>
+      </section>
+
+      <section class="an-block panel chart-card" data-block="rounds" data-label="Rounds of changes" data-size="half" aria-labelledby="rounds-title">
+        <div class="chart-head">
+          <h2 id="rounds-title">Rounds of changes</h2>
+          <span class="muted-note" id="rounds-sub"></span>
+        </div>
+        <ol class="bars metric-bars" id="an-rounds"></ol>
+      </section>
+
+      <section class="an-block panel chart-card load-card" data-block="load" data-label="Waiting on your review" data-size="half" aria-labelledby="load-title">
+        <div class="chart-head">
+          <h2 id="load-title">Waiting on your review</h2>
+          <span class="muted-note" id="load-sub"></span>
+        </div>
+        <ul class="load-list" id="an-load"></ul>
+      </section>
+
+      <section class="an-block panel balance-card" data-block="balance" data-label="Review balance" data-size="full" aria-labelledby="balance-title">
+        <div class="panel-head">
+          <h2 id="balance-title">Review balance</h2>
+          <span class="muted-note" id="balance-sub"></span>
+        </div>
+        <div class="balance-cols">
+          <div>
+            <h3>Who reviews your pull requests</h3>
+            <ol class="bars" id="balance-reviewers"></ol>
+          </div>
+          <div>
+            <h3>Whose pull requests you review</h3>
+            <ol class="bars" id="balance-authors"></ol>
+          </div>
+        </div>
+      </section>
+
+      <section class="an-block panel repo-card" data-block="repos" data-label="Where you work" data-size="full" aria-labelledby="repos-title">
+        <div class="panel-head">
+          <h2 id="repos-title">Where you work</h2>
+          <span class="muted-note" id="repos-sub"></span>
+        </div>
+        <div class="table-wrap">
+          <table class="repo-table" id="an-repos"></table>
+        </div>
+      </section>
+    </div>
+    <p class="footnote" id="an-notes"></p>
+  </main>
+
+  <div id="tooltip" class="tooltip" role="tooltip" hidden></div>
+
+  <dialog id="shortcuts" aria-labelledby="shortcuts-title">
+    <form method="dialog">
+      <div class="dialog-head"><h2 id="shortcuts-title">Keyboard shortcuts</h2></div>
+      <div class="dialog-body">
+        <dl class="keys">
+          <dt><kbd>1</kbd> <kbd>2</kbd></dt><dd>Pull requests, Analytics</dd>
+          <dt><kbd>R</kbd></dt><dd>Refresh</dd>
+          <dt><kbd>/</kbd></dt><dd>Search pull requests</dd>
+          <dt><kbd>J</kbd> <kbd>K</kbd></dt><dd>Next or previous pull request</dd>
+          <dt><kbd>Enter</kbd> or <kbd>O</kbd></dt><dd>Open the selected pull request on GitHub</dd>
+          <dt><kbd>M</kbd></dt><dd>Mark the selected pull request as read</dd>
+          <dt><kbd>S</kbd></dt><dd>Open the menu for the selected pull request</dd>
+          <dt><kbd>G</kbd></dt><dd>Group pull requests by repository</dd>
+          <dt><kbd>C</kbd></dt><dd>Customize the analytics layout</dd>
+          <dt><kbd>,</kbd></dt><dd>Settings</dd>
+          <dt><kbd>?</kbd></dt><dd>Show these shortcuts</dd>
+          <dt><kbd>Esc</kbd></dt><dd>Close a menu, dialog, or search</dd>
+        </dl>
+      </div>
+      <div class="dialog-foot"><span class="spacer"></span><button class="btn primary" value="close">Close</button></div>
+    </form>
+  </dialog>
+
+  <main class="layout" id="view-prs">
+    <section class="panel list-panel" aria-label="Pull requests">
+      <div class="list-toolbar">
+        <nav class="tabs" id="filters" role="tablist" aria-label="Filter pull requests"></nav>
+        <div class="list-tools">
+          <input id="search" type="search" placeholder="Search" aria-label="Search by title or repository">
+          <button id="group-toggle" type="button" class="btn toggle" aria-pressed="false" title="Group by repository (G)">Group by repo</button>
+          <select id="sort" aria-label="Sort">
+            <option value="updated">Recently updated</option>
+            <option value="created">Newest</option>
+            <option value="repo">Repository</option>
+          </select>
+        </div>
+      </div>
+      <ul class="pr-list" id="cards"></ul>
+    </section>
+
+    <aside class="panel activity" aria-label="Activity">
+      <div class="panel-head">
+        <h2>Activity</h2>
+        <button id="clear-activity" type="button" class="text-btn">Clear</button>
+      </div>
+      <ol id="activity-list" class="activity-list"></ol>
+    </aside>
+  </main>
+
+  <dialog id="settings" aria-labelledby="settings-title">
+    <form id="settings-form" method="dialog">
+      <div class="dialog-head">
+        <h2 id="settings-title">Settings</h2>
+      </div>
+
+      <div class="dialog-body">
+        <section class="group">
+          <h3>Connection</h3>
+          <label class="row">
+            <span class="row-label">GitHub host</span>
+            <span class="row-control">
+              <input name="host" type="text" placeholder="github.com" required autocomplete="off" spellcheck="false" autofocus>
+              <small>Use <code>github.com</code>, or an Enterprise Server host such as <code>github.example.edu</code>.</small>
+            </span>
+          </label>
+          <div class="row">
+            <span class="row-label">Sign in with</span>
+            <span class="row-control">
+              <span class="segmented" role="radiogroup" aria-label="Sign in with">
+                <label><input type="radio" name="tokenSource" value="gh"><span>GitHub CLI</span></label>
+                <label><input type="radio" name="tokenSource" value="pat"><span>Access token</span></label>
+              </span>
+              <small id="gh-note">Uses the account from <code>gh auth login</code>.</small>
+            </span>
+          </div>
+          <div class="row" id="pat-fields">
+            <span class="row-label">Access token</span>
+            <span class="row-control">
+              <input name="token" type="password" autocomplete="off" spellcheck="false" aria-label="Personal access token">
+              <label class="check"><input type="checkbox" name="clearToken"> Remove the saved token</label>
+              <small>Classic token with <code>repo</code> scope, or a fine-grained token with read access to Pull requests and Metadata. <span id="encryption-note"></span></small>
+            </span>
+          </div>
+          <label class="row">
+            <span class="row-label">Check every</span>
+            <span class="row-control">
+              <span class="with-unit"><input name="intervalSeconds" type="number" step="1" required><span>seconds</span></span>
+              <small id="interval-note"></small>
+            </span>
+          </label>
+        </section>
+
+        <section class="group">
+          <h3>Pull requests</h3>
+          <label class="check"><input type="checkbox" name="includeReviewRequests"> Include pull requests that request my review</label>
+          <label class="check"><input type="checkbox" name="ignoreBots"> Ignore activity from bots</label>
+          <label class="row">
+            <span class="row-label">Stale after</span>
+            <span class="row-control">
+              <span class="with-unit"><input name="staleDays" type="number" min="0" max="60" step="1"><span>days without activity</span></span>
+              <small>Set to 0 to turn off. Drafts are never marked stale.</small>
+            </span>
+          </label>
+        </section>
+
+        <section class="group">
+          <h3>Notifications</h3>
+          <label class="check"><input type="checkbox" name="notify.comments"> Comments</label>
+          <label class="check"><input type="checkbox" name="notify.reviewComments"> Review comments</label>
+          <label class="check"><input type="checkbox" name="notify.changesRequested"> Changes requested</label>
+          <label class="check"><input type="checkbox" name="notify.approved"> Approvals</label>
+          <label class="check"><input type="checkbox" name="notify.ciFailures"> Failed checks</label>
+          <label class="check"><input type="checkbox" name="notify.conflicts"> Merge conflicts</label>
+          <label class="check"><input type="checkbox" name="notify.stale"> Pull requests going stale</label>
+          <label class="check"><input type="checkbox" name="notify.closed"> Merged or closed</label>
+        </section>
+
+        <section class="group">
+          <h3>Quiet hours</h3>
+          <label class="check"><input type="checkbox" name="quiet.enabled"> Hold notifications during quiet hours</label>
+          <div class="row">
+            <span class="row-label">From</span>
+            <span class="row-control">
+              <span class="with-unit">
+                <input name="quiet.start" type="time" aria-label="Quiet hours start"><span>to</span>
+                <input name="quiet.end" type="time" aria-label="Quiet hours end">
+              </span>
+              <small>You get one summary when quiet hours end. The window keeps updating.</small>
+            </span>
+          </div>
+          <label class="check"><input type="checkbox" name="quiet.weekends"> Quiet all weekend</label>
+        </section>
+
+        <section class="group">
+          <h3>Analytics</h3>
+          <label class="check"><input type="checkbox" name="showRankings"> Show my rank in each repository</label>
+        </section>
+
+        <section class="group">
+          <h3>Usage</h3>
+          <div class="usage" id="usage">
+            <div class="usage-stat"><span class="usage-label">Last hour</span><span class="usage-value" id="usage-hour">0</span><span class="usage-sub" id="usage-hour-sub"></span></div>
+            <div class="usage-stat"><span class="usage-label">Last 24 hours</span><span class="usage-value" id="usage-day">0</span><span class="usage-sub" id="usage-start"></span></div>
+            <div class="usage-stat"><span class="usage-label">GitHub points left</span><span class="usage-value" id="usage-left">–</span><span class="usage-sub" id="usage-reset"></span></div>
+          </div>
+          <div class="usage-meter" id="usage-meter" role="meter" aria-label="GitHub points used this hour" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="usage-meter-fill"></span></div>
+          <small class="usage-note" id="usage-note"></small>
+        </section>
+
+        <section class="group">
+          <h3>Application</h3>
+          <label class="check"><input type="checkbox" name="startAtLogin"> Start when I sign in</label>
+          <label class="check"><input type="checkbox" name="closeToTray"> Keep running in the tray when the window closes</label>
+        </section>
+      </div>
+
+      <div class="dialog-foot">
+        <button id="test" type="button" class="btn">Test connection</button>
+        <span id="test-result" class="test-result" aria-live="polite"></span>
+        <span class="spacer"></span>
+        <button id="cancel" type="button" class="btn">Cancel</button>
+        <button id="save" type="submit" class="btn primary">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="bridge.js"></script>
+  <script src="gh-analytics.js"></script>
+  <script src="analytics-core.js"></script>
+  <script src="renderer.js"></script>
+  <script src="analytics-view.js"></script>
+</body>
+</html>

@@ -1,0 +1,109 @@
+'use strict';
+
+// Gives the window the same window.api the Electron app's preload script provided, backed by
+// Tauri commands and events, so renderer.js and analytics-view.js run unchanged.
+// Uses `current` from renderer.js when analytics load, after both scripts have run.
+
+(function () {
+  const { invoke } = window.__TAURI__.core;
+  const { listen } = window.__TAURI__.event;
+
+  const subscribe = (event, callback) => {
+    const done = listen(event, (e) => callback(e.payload));
+    return () => done.then((unlisten) => unlisten());
+  };
+
+  const progressListeners = new Set();
+  const reportProgress = (text) => progressListeners.forEach((f) => f(text));
+
+  const state = () => (typeof current !== 'undefined' ? current : null);
+  const normalizeHost = (h) => String(h || '').trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '') || 'github.com';
+
+  // ---------- Analytics ----------
+  // Analytics change slowly and cost more requests than a check, so results are cached for
+  // 6 hours. Reload ignores the cache, but never more than once a minute per range.
+  const ANALYTICS_TTL_MS = 6 * 60 * 60 * 1000;
+  const MIN_REFRESH_MS = 60 * 1000;
+  const ALLOWED_DAYS = [30, 90, 365];
+  let cache = null;
+  const inFlight = new Map();
+
+  async function getAnalytics(days, force, needs = {}) {
+    const d = ALLOWED_DAYS.includes(Number(days)) ? Number(days) : 90;
+    const s = state();
+    const viewer = s?.data?.viewer;
+    if (!viewer) return { error: 'Pull requests have not loaded yet. Try again in a moment.' };
+    // Hidden blocks skip their data: per-repository statistics and commit search.
+    const parts = { stats: needs.stats !== false, commitDays: needs.commitDays !== false };
+    const key = `v3|${normalizeHost(s.settings.host)}|${viewer}|${d}`;
+
+    if (!cache) cache = await invoke('analytics_cache_load');
+    const cached = cache[key];
+    const age = cached ? Date.now() - new Date(cached.generatedAt).getTime() : Infinity;
+    // A cached result that skipped a part a block now needs doesn't count.
+    const covers = cached && (!parts.stats || cached.loaded?.stats !== false) && (!parts.commitDays || cached.loaded?.commitDays !== false);
+    if (covers && ((age < ANALYTICS_TTL_MS && !force) || age < MIN_REFRESH_MS)) return { ...cached, fromCache: true };
+
+    const jobKey = `${key}|${parts.stats}|${parts.commitDays}`;
+    if (inFlight.has(jobKey)) return inFlight.get(jobKey);
+    const job = (async () => {
+      try {
+        const result = await window.AnalyticsCore.load({ viewer, days: d, parts, onProgress: reportProgress });
+        cache[key] = result;
+        await invoke('analytics_cache_save', { cache });
+        return result;
+      } catch (e) {
+        const message = String(e?.message || e);
+        return cached ? { ...cached, fromCache: true, error: message } : { error: message };
+      } finally {
+        inFlight.delete(jobKey);
+      }
+    })();
+    inFlight.set(jobKey, job);
+    return job;
+  }
+
+  // Reviews waiting on you change during the day, so they're cached for 5 minutes.
+  const REVIEW_LOAD_TTL_MS = 5 * 60 * 1000;
+  let reviewLoad = null;
+
+  async function getReviewLoad(force) {
+    const s = state();
+    const viewer = s?.data?.viewer;
+    if (!viewer) return { error: 'Pull requests have not loaded yet. Try again in a moment.' };
+    const key = `${normalizeHost(s.settings.host)}|${viewer}`;
+    const fresh = reviewLoad?.key === key && Date.now() - reviewLoad.at < (force ? MIN_REFRESH_MS : REVIEW_LOAD_TTL_MS);
+    if (fresh) return reviewLoad.result;
+    try {
+      const result = { ...(await window.GhAnalytics.fetchReviewLoad({ login: viewer })), at: new Date().toISOString() };
+      reviewLoad = { key, at: Date.now(), result };
+      return result;
+    } catch (e) {
+      const message = String(e?.message || e);
+      return reviewLoad?.key === key ? { ...reviewLoad.result, error: message } : { error: message };
+    }
+  }
+
+  window.api = {
+    getState: () => invoke('get_state'),
+    saveSettings: (input) => invoke('save_settings', { input }),
+    testConnection: (input) => invoke('test_connection', { input }),
+    pollNow: () => invoke('poll_now'),
+    openPr: (url, prId) => invoke('open_pr', { url, prId: prId || null }),
+    markRead: (prId) => invoke('mark_read', { prId }),
+    snooze: (prId, mode) => invoke('snooze', { prId, mode }),
+    clearActivity: () => invoke('clear_activity'),
+    reRequestReview: (prId) => invoke('re_request_review', { prId }),
+    setDraft: (prId, draft) => invoke('set_draft', { prId, draft }),
+    saveLayout: (layout) => invoke('save_layout', { layout }),
+    exportCsv: (csv, name) => invoke('export_csv', { csv, name }),
+    getAnalytics,
+    getReviewLoad,
+    onAnalyticsProgress: (callback) => {
+      progressListeners.add(callback);
+      return () => progressListeners.delete(callback);
+    },
+    onFocusPr: (callback) => subscribe('pr:focus', (id) => callback(String(id))),
+    onState: (callback) => subscribe('state', callback)
+  };
+})();

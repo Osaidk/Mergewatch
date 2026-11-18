@@ -1,0 +1,20 @@
+{
+  "name": "mergewatch-tauri",
+  "productName": "Mergewatch Tauri",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Mergewatch on Tauri: desktop dashboard and notifications for your open GitHub pull requests. Works with github.com and GitHub Enterprise Server.",
+  "license": "MIT",
+  "author": "Mergewatch contributors",
+  "scripts": {
+    "dev": "node scripts/run.js tauri dev",
+    "build": "node scripts/run.js tauri build",
+    "icons": "node scripts/run.js tauri icon src-tauri/icons/icon.png",
+    "test": "node --test \"test/**/*.test.js\" && node scripts/run.js cargo test",
+    "test:js": "node --test \"test/**/*.test.js\"",
+    "test:rust": "node scripts/run.js cargo test"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.12.6"
+  }
+}
