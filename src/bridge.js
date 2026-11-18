@@ -1,7 +1,7 @@
 'use strict';
 
-// Gives the window the same window.api the Electron app's preload script provided, backed by
-// Tauri commands and events, so renderer.js and analytics-view.js run unchanged.
+// Gives the window its window.api object, backed by Tauri commands and events. renderer.js and
+// analytics-view.js use only this object to reach the app.
 // Uses `current` from renderer.js when analytics load, after both scripts have run.
 
 (function () {

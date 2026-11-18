@@ -2,7 +2,7 @@
 
 // GitHub reads for analytics, made from the window. Each request goes through the app's
 // github_graphql and github_rest commands, which add the token, count the request, and allow
-// only reads. The queries match the Electron app's github.js.
+// only reads.
 
 (function (root) {
   const invoke = (cmd, args) => root.__TAURI__.core.invoke(cmd, args);

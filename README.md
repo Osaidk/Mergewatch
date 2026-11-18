@@ -1,72 +1,213 @@
-# Mergewatch Tauri
+# Mergewatch
 
-Mergewatch Tauri is a port of [Mergewatch](../pr-dashboard) from Electron to
-[Tauri](https://tauri.app/). It shows your open GitHub pull requests in one
+Mergewatch is a desktop app that shows your open GitHub pull requests in one
 window and notifies you when someone comments, requests changes, approves, or
-merges. It has the same features and the same window as the Electron app, in a
-much smaller package.
+merges. It works with github.com and GitHub Enterprise Server, and it runs on
+Windows, macOS, and Linux. It's built with [Tauri](https://tauri.app/): a Rust
+engine and a small web view window, in a 1.8 MB installer.
+
+## Install
+
+To install Mergewatch on Windows, run `Mergewatch_0.1.0_x64-setup.exe`. After
+you build it, it's in the project's `dist` folder (see
+[Build installers](#build-installers)). The installer asks whether to install
+for you or for everyone on the computer:
+
+- **For you:** Installs to `%LOCALAPPDATA%\Mergewatch`. No administrator rights
+  needed.
+- **For everyone:** Installs to `C:\Program Files\Mergewatch`. Asks for
+  administrator rights.
+
+You can choose another folder. The installer adds **Mergewatch** to the Start
+menu and the desktop. Running a newer installer updates the existing
+installation in place and keeps your settings and history.
+
+To uninstall, go to **Settings** > **Apps** > **Installed apps**. The
+uninstaller offers to delete the app's data, which is off by default.
+
+The installers aren't code-signed, so Windows SmartScreen and macOS Gatekeeper
+show a warning the first time someone opens the app.
+
+## Features
+
+- **One window:** Each open PR appears as a row with its review status, CI
+  result, reviewers you're waiting on, and comment count. Select a PR title to
+  open the PR on GitHub. The window follows your system's light or dark theme.
+- **Notifications:** Desktop notifications for comments, review comments,
+  change requests, approvals, failed checks, merge conflicts, stale PRs, and
+  merged or closed PRs. Activity from one person on one PR arrives as one
+  notification. Select a notification to open Mergewatch with that PR selected.
+- **Your turn:** PRs where a reviewer commented or requested changes after
+  your last comment, review, or commit are marked **Your turn** and have their
+  own tab.
+- **Ready to merge:** PRs that are approved, have passing checks or none, and
+  have no conflicts are labeled **Ready to merge** and get their own tab. The tab
+  appears when at least one PR is ready.
+- **Partial approvals:** A PR with at least one approval appears under
+  **Approved**, labeled **Partially approved** until GitHub considers it fully
+  approved.
+- **Stale PRs:** PRs with no activity for a set number of days are labeled and
+  have their own tab.
+- **Failed checks:** A row lists the checks that failed on the latest commit.
+  Select a check to open its run on GitHub.
+- **Review age:** **Waiting on** shows how long each reviewer has had your
+  request, such as `Waiting on Sam Lee for 5 days`.
+- **Ask again:** After you push to a PR, reviewers who requested changes or
+  commented before the push get an **Ask again** button on the row. It asks them
+  to review again, and keeps the reviewers already requested.
+- **Draft toggle:** The row's **⋯** menu has **Convert to draft** or **Mark ready
+  for review**.
+- **Snooze and mute:** Snooze a PR's notifications for 1 hour or 1 day, or mute
+  them until it closes, from the row's **⋯** menu.
+- **Quiet hours:** Notifications are held during quiet hours, then summarized
+  in one notification when quiet hours end.
+- **Group by repository:** Select **Group by repo**, or press **G**, to group
+  PRs under collapsible repository headings.
+- **PR size:** Each row shows lines added and removed.
+- **Names:** People show by their GitHub profile name when they have one.
+- **Side panel:** A scrolling column next to the PR list. See
+  [Side panel](#side-panel).
+- **Analytics:** A second view with your commits, PRs opened and merged,
+  reviews given, and median times to first review and to merge, for 30 days,
+  90 days, or 1 year. It has weekly charts, review times by week, size against
+  time to merge, an activity calendar, rounds of changes, reviews waiting on
+  you, a review balance, and a **Where you work** table that ranks repositories
+  by your activity, with your rank among each repository's contributors.
+  **Export CSV** saves the data.
+- **Custom analytics layout:** Select **Customize**, or press **C**, to drag,
+  resize, or hide analytics blocks. Hidden blocks don't load their data.
+- **Updating indicator:** While a view loads, a line moves under the app bar
+  and the status pill shows **Updating…**. It turns green when the view is up to
+  date and red when an update fails.
+- **Request counter:** **Settings** > **Usage** shows how many requests the app
+  sent in the last hour and the last 24 hours, and GitHub's points left.
+- **Tray and badge:** The app keeps running in the system tray when you close
+  the window, so notifications keep arriving. The tray icon, the Windows
+  taskbar button, and the macOS or Linux dock show when PRs have new activity.
+- **Any GitHub:** Set the host to `github.com` or to your Enterprise Server
+  host, such as `github.example.edu`.
+- **Your polling interval:** Choose how often the app checks, from 10 seconds
+  to 1 hour. The default is 60 seconds.
 
 ## Side panel
 
 The column next to the PR list scrolls, and each section collapses when you
 select its heading:
 
-- **Activity:** Comments, reviews, and merges on your PRs. **Clear** empties the
-  list and removes Mergewatch's notifications from the notification center.
+- **Activity:** Comments, reviews, and merges on your PRs. Rows with new
+  activity are highlighted until you open them or mark them as read. **Clear**
+  empties the list and removes Mergewatch's notifications from the
+  notification center. Opening a PR or marking it as read removes that PR's
+  notifications.
 - **Latest commits:** The newest commit on each PR in the selected tab, such as
   **All** or **Your turn**, with its message, author, branch names, and short
   commit ID. Select a commit to open it on GitHub.
-- **Merged:** Your PRs merged in the last 24 hours, grouped by repository. To keep
-  them for up to 7 days, change **Keep merged** in **Settings**. The app also
-  searches for merges every 15 minutes, so merges that happened while it was
-  closed still appear.
+- **Merged:** Your PRs merged in the last 24 hours, grouped by repository. To
+  keep them for up to 7 days, change **Keep merged** in **Settings**. The app
+  also searches for merges every 15 minutes, so merges that happened while it
+  was closed still appear.
 
 Each section shows 8 entries at first. Select **Show all** to see the rest.
 
-## How it differs from the Electron app
+## How it works
 
-- **Engine in Rust:** Polling, change detection, notifications, the tray,
-  snooze, quiet hours, settings, the request counter, and the PR actions run
-  in Rust, in the app's main process. They keep running in the tray after the
-  window closes, with no web view.
-- **Same window:** The window's HTML, CSS, and JavaScript come from the
-  Electron app. `src/bridge.js` gives them the same `window.api` the Electron
-  preload script did, backed by Tauri commands and events.
-- **Analytics in the window:** Analytics are computed in the window, because
-  they're needed only while it's open. Their GitHub requests go through Rust,
-  so the token never reaches the window, every request is counted, and only
-  reads are allowed.
-- **System web view:** Tauri uses the web view already on the computer:
-  WebView2 on Windows, WebKit on macOS, and WebKitGTK on Linux. The installer
-  doesn't carry a browser.
-- **Token storage:** A personal access token is kept in Windows Credential
-  Manager, the macOS Keychain, or the Linux Secret Service.
-- **Separate app:** The app ID is `dev.mergewatch.tauri` and the product name is
-  **Mergewatch Tauri**, so it installs and runs next to the Electron app. Its
-  data is in `%APPDATA%\dev.mergewatch.tauri` on Windows.
+The app polls GitHub. It doesn't use webhooks, so it needs no admin rights on
+your repositories, no changes to them, and no inbound network access.
 
-## Size and memory
+Each check is one GraphQL request that costs about 3 points of GitHub's
+5,000-point hourly limit, or about 6 when it includes PRs that request your
+review. The merged-PR search adds about 4 points an hour. At the default
+60-second interval, the app uses about 185 points per hour. Your own comments
+and reviews never produce notifications. If GitHub's rate limit runs low, the
+app waits until the limit resets.
 
-Measured on Windows 11 on 2026-11-18, with the same account and PRs. Memory is
-the private working set, which Task Manager shows, for the app and all its
-processes, including the web view's.
+The app remembers what it has already seen. If it was closed or your computer
+was asleep, it reports what happened in the meantime on the next check.
 
-| What | Electron | Tauri |
-|---|---|---|
-| Installer | 115.8 MB | 1.8 MB |
-| Installed app | 357 MB | 4.7 MB |
-| Window open | 123 MB | 111–138 MB |
-| In the tray | 98 MB | 6 MB |
-| Started hidden at sign-in | 56 MB | 3 MB |
+The engine is written in Rust and runs in the app's main process: polling,
+change detection, notifications, the tray, snooze, quiet hours, settings, the
+request counter, and the PR actions. When you close the window, the web view
+shuts down and only the engine keeps running, in about 6 MB of memory. The
+window is HTML, CSS, and JavaScript in the system's web view: WebView2 on
+Windows, WebKit on macOS, and WebKitGTK on Linux. `src/bridge.js` connects it
+to the engine. Analytics are computed in the window, because they're needed
+only while it's open. Their GitHub requests go through the engine, so the
+token never reaches the window, every request is counted, and only reads are
+allowed.
 
-With the window open, both apps run a Chromium web view, so memory is about the
-same. With the window closed, Tauri shuts the web view down and only the Rust
-engine keeps running.
+WebView2 normally downloads Edge components into the app's data folder, such
+as a video DRM module, ad-filter lists, and speech recognition, about 57 MB in
+all. Mergewatch uses none of them, so it starts WebView2 with
+`--disable-component-update`.
 
-WebView2 normally downloads Edge components into the app's data folder, such as
-a video DRM module, ad-filter lists, and speech recognition, about 57 MB in all.
-Mergewatch uses none of them, so it starts WebView2 with `--disable-component-update`.
-Its web view folder holds about 10 MB of caches instead of about 70 MB.
+## Keyboard shortcuts
+
+Shortcuts work when you're not typing in a field.
+
+| Key | Action |
+|---|---|
+| **1**, **2** | Show **Pull requests** or **Analytics** |
+| **R** | Refresh |
+| **/** | Search pull requests |
+| **J**, **K** | Select the next or previous pull request |
+| **Enter** or **O** | Open the selected pull request on GitHub |
+| **M** | Mark the selected pull request as read |
+| **S** | Open the menu for the selected pull request: snooze, mute, draft, or ask again |
+| **G** | Group pull requests by repository |
+| **C** | Customize the analytics layout |
+| **,** | Open **Settings** |
+| **?** | Show all shortcuts |
+| **Esc** | Close a menu, dialog, or search |
+
+## Settings
+
+| Setting | Description |
+|---|---|
+| **GitHub host** | `github.com`, or your Enterprise Server host. |
+| **Sign in with** | GitHub CLI, or a personal access token. A token is kept in Windows Credential Manager, the macOS Keychain, or the Linux Secret Service. |
+| **Check every** | How often to check, from 10 to 3,600 seconds. GitHub suggests 60 seconds or more. |
+| **Include pull requests that request my review** | Adds PRs where your review is requested. |
+| **Ignore activity from bots** | Skips accounts such as `github-actions` and `dependabot[bot]`. |
+| **Stale after** | Days without activity before a PR is marked stale. The default is 3. Set it to 0 to turn this off. |
+| **Keep merged** | Days merged PRs stay in the side panel's **Merged** list, from 1 to 7. The default is 1. |
+| **Notifications** | Turns each notification type on or off. |
+| **Quiet hours** | Hours, and optionally whole weekends, when notifications are held for one summary. |
+| **Usage** | Read-only. Requests sent in the last hour and the last 24 hours, by purpose, and GitHub's points left this hour. Counts restart when the app restarts. |
+| **Show my rank in each repository** | Shows or hides ranks in **Where you work**. |
+| **Start when I sign in** | Starts the app in the tray when you sign in to your computer. |
+| **Keep running in the tray when the window closes** | Closing the window leaves the app in the tray. To quit, use the tray menu. |
+
+## Where the app keeps its files
+
+| What | Windows | macOS | Linux |
+|---|---|---|---|
+| Settings, history, analytics cache | `%APPDATA%\dev.mergewatch.app` | `~/Library/Application Support/dev.mergewatch.app` | `~/.local/share/dev.mergewatch.app` |
+| Web view data | `%LOCALAPPDATA%\dev.mergewatch.app\EBWebView` | Managed by macOS | `~/.local/share/dev.mergewatch.app` |
+| Saved access token | Windows Credential Manager | Keychain | Secret Service |
+
+## How analytics are counted
+
+- **Commits:** Commits that GitHub links to your account on each repository's
+  default branch, from GitHub's contributor statistics, for your 12 most active
+  repositories.
+- **Rank:** Your position among the repository's contributors by commits in
+  the selected period.
+- **Pull requests and reviews:** PRs you opened in the period, and your reviews
+  on other people's PRs. Up to 300 of each are counted.
+- **Time to first review and reviews received:** Only reviews by people count.
+  Reviews by bots are excluded.
+- **Review times by week:** Time to first review counts in the week the PR was
+  opened. Time to merge counts in the week it merged.
+- **Size:** Lines added plus lines removed: XS is under 10, S under 100, M under
+  500, L under 1,000, and XL 1,000 or more. The same sizes show on each PR row.
+- **Rounds of changes:** Change requests by people before the PR merged.
+- **Activity by day:** Commits come from commit search, up to 300. Days follow
+  your computer's time zone.
+- **Waiting on your review:** Includes requests to teams you belong to.
+- **API use:** One load uses about 15 to 35 requests and is cached for 6 hours.
+  Reload refreshes it, at most once a minute. **Summary**, **Commits per week**,
+  and **Where you work** use most of those requests, so hiding them saves the
+  most. **Waiting on your review** uses one request and is cached for 5 minutes.
 
 ## Requirements
 
@@ -77,22 +218,67 @@ Its web view folder holds about 10 MB of caches instead of about 70 MB.
   Windows 11 includes.
 - On Linux, the packages in Tauri's
   [prerequisites](https://tauri.app/start/prerequisites/).
-- To sign in: [GitHub CLI](https://cli.github.com/) after `gh auth login`, or a
-  personal access token, as in the Electron app.
+- One of the following ways to sign in to GitHub:
+  - **GitHub CLI:** Install [GitHub CLI](https://cli.github.com/) and run
+    `gh auth login`. For Enterprise Server, run
+    `gh auth login --hostname <your-host>`.
+  - **Personal access token:** A classic token with the `repo` scope, or a
+    fine-grained token with read access to **Pull requests** and **Metadata**.
+    **Ask again** and the draft toggle change PRs, so a fine-grained token needs
+    read and write access to **Pull requests** for them.
 
-## Run, test, and build
+## Run from source
 
-To install the dependencies, run this command in the project folder:
+To run the app from source, follow these steps:
+
+1. In the project folder, install the dependencies:
+
+   ```bash
+   npm install
+   ```
+
+2. Start the app in development mode:
+
+   ```bash
+   npm run dev
+   ```
+
+3. In the app, select **Settings**.
+4. In **GitHub host**, enter `github.com` or your Enterprise Server host.
+5. In **Sign in with**, select **GitHub CLI** or **Access token**. For a token,
+   paste it in the field that appears.
+6. Select **Test connection**. The app shows your username and how many open
+   PRs it found.
+7. Select **Save**. The dashboard loads your PRs.
+
+## Build installers
+
+To build the app and the installer for your platform, run this command:
 
 ```bash
-npm install
+npm run build
 ```
 
-To start the app in development mode, run this command:
+When the build finishes, the installer is in the project's `dist` folder:
 
-```bash
-npm run dev
-```
+| Platform | File in `dist` |
+|---|---|
+| Windows | `Mergewatch_0.1.0_x64-setup.exe` |
+| macOS | `Mergewatch_0.1.0_<arch>.dmg` |
+| Linux | `Mergewatch_0.1.0_amd64.AppImage` and `Mergewatch_0.1.0_amd64.deb` |
+
+Build each installer on its own platform. To make an update, raise `version` in
+`src-tauri/tauri.conf.json` and `package.json` before you build.
+
+The npm commands go through `scripts/run.js`, which keeps Rust's build output
+out of the project folder. A Rust build writes 1 to 3 GB of files, which a
+synced folder such as OneDrive would upload. The output goes to
+`%LOCALAPPDATA%\mergewatch\target` on Windows, `~/Library/Caches/mergewatch` on
+macOS, or `~/.cache/mergewatch` on Linux. To choose another folder, set
+`CARGO_TARGET_DIR`. The build also leaves the installers in
+`target\release\bundle` in that folder.
+
+## Run the tests
 
 To run the Rust and JavaScript tests, run this command:
 
@@ -100,51 +286,46 @@ To run the Rust and JavaScript tests, run this command:
 npm test
 ```
 
-To build the app and its installers, run this command:
+The Rust tests cover change detection, grouping, your turn, ready to merge,
+ask again, quiet hours, settings, the merged list, and the request counter.
+The JavaScript tests cover analytics.
 
-```bash
-npm run build
-```
+## Troubleshooting
 
-The commands go through `scripts/run.js`, which keeps Rust's build output out
-of the project folder. A Rust build writes 1 to 3 GB of files, which a synced
-folder such as OneDrive would upload, so the output goes to
-`%LOCALAPPDATA%\mergewatch-tauri\target` on Windows, `~/Library/Caches` on
-macOS, or `~/.cache` on Linux. To choose another folder, set
-`CARGO_TARGET_DIR`. The Windows installer is written to
-`target\release\bundle\nsis` in that folder.
-
-## Windows installer
-
-The installer offers to install for you or for everyone, and lets you choose
-the folder. A newer installer updates an existing installation in place, and
-the uninstaller offers to delete the app's data. Uninstall from **Settings** >
-**Apps** > **Installed apps**.
-
-## Notifications during development
-
-Windows names notifications after the Start menu shortcut that the installer
-creates. A development build has no shortcut, so it sends notifications under
-PowerShell's app ID, and they're labeled **Windows PowerShell**. Installed
-builds show **Mergewatch Tauri**. A click opens the app with the PR selected in
-both cases.
+- **"GitHub CLI has no token":** Run `gh auth login --hostname <your-host>`, or
+  switch to a personal access token in **Settings**.
+- **"GitHub rejected the token (401)":** The token expired or was revoked.
+  Create a new one, or sign in to GitHub CLI again.
+- **Notifications in development say Windows PowerShell:** Windows names
+  notifications after the Start menu shortcut that the installer creates. A
+  development build has no shortcut, so it borrows PowerShell's. Installed
+  builds show **Mergewatch**.
+- **No notifications on macOS:** Allow notifications for Mergewatch in
+  **System Settings** > **Notifications**.
+- **No tray icon on Linux:** Some GNOME desktops need the AppIndicator
+  extension to show tray icons.
 
 ## Developer switches
 
+These environment variables help with testing. The app ignores them unless
+they're set.
+
 - **`MW_USER_DATA`:** Uses a different folder for settings and history.
 - **`MW_NO_NOTIFY`:** When set to `1`, sends no notifications.
-- **`MW_TEST_NOTIFICATION`:** When set to `1`, sends one notification about
-  the first PR shortly after the app starts.
+- **`MW_TEST_NOTIFICATION`:** When set to `1`, sends one notification about the
+  first PR shortly after the app starts.
 - **`MW_CLICK`:** Clicks the element with this ID 15 seconds after the window
   loads, for example `clear-activity`.
 - **`WEBVIEW2_USER_DATA_FOLDER`:** A WebView2 setting, not the app's. Points the
-  web view's data at another folder, so test runs leave the installed app's alone.
+  web view's data at another folder, so test runs leave the installed app's
+  alone.
 
 ## Project layout
 
-- `src/`: The window. `bridge.js` provides `window.api`; `gh-analytics.js` and
-  `analytics-core.js` load and compute analytics. The rest comes from the
-  Electron app.
+- `src/`: The window: `index.html`, `styles.css`, `renderer.js` for the PR
+  list and side panel, and `analytics-view.js`. `bridge.js` provides
+  `window.api`. `gh-analytics.js` and `analytics-core.js` load and compute
+  analytics.
 - `src-tauri/src/main.rs`: Startup, plugins, and commands.
 - `src-tauri/src/engine.rs`: Polling, notifications, and changes from the window.
 - `src-tauri/src/github.rs`: GitHub requests and host handling.
@@ -155,7 +336,27 @@ both cases.
 - `src-tauri/src/merged.rs`: The Merged list's window and order.
 - `src-tauri/src/settings.rs`, `store.rs`, `usage.rs`, `quiet.rs`: Settings,
   saved state, the request counter, and quiet hours.
+- `scripts/run.js`: Runs Tauri and Cargo with the build output outside the
+  project, and copies installers into `dist`.
 - `test/`: JavaScript tests for analytics. Rust tests sit next to the code.
+
+## History
+
+Mergewatch started as an Electron app called PR Dashboard. The `electron`
+branch keeps that version's full history. Moving to Tauri, measured on
+Windows 11 on 2026-11-18 with the same account and PRs:
+
+| What | Electron | Tauri |
+|---|---|---|
+| Installer | 115.8 MB | 1.8 MB |
+| Installed app | 357 MB | 4.8 MB |
+| Window open | 183 MB | 139 MB |
+| In the tray | 154 MB | 6 MB |
+| Started hidden at sign-in | 53 MB | 3 MB |
+| CPU in the tray, per minute | 31 ms | 31 ms |
+
+Memory is the private working set, which Task Manager shows, for the app and
+all its processes.
 
 ## License
 

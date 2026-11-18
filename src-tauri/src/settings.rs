@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 pub const MIN_INTERVAL: i64 = 10;
 pub const MAX_INTERVAL: i64 = 3600;
-const KEYRING_SERVICE: &str = "dev.mergewatch.tauri";
+const KEYRING_SERVICE: &str = "dev.mergewatch.app";
 const KEYRING_USER: &str = "github-token";
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]

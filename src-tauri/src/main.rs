@@ -1,4 +1,4 @@
-//! Mergewatch on Tauri. The engine polls GitHub and sends notifications from this process, so
+//! Mergewatch. The engine polls GitHub and sends notifications from this process, so
 //! it keeps running in the tray after the window closes, without a web view.
 
 // Release builds have no console window on Windows.

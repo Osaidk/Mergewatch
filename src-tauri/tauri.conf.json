@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Mergewatch Tauri",
+  "productName": "Mergewatch",
   "version": "0.1.0",
-  "identifier": "dev.mergewatch.tauri",
+  "identifier": "dev.mergewatch.app",
   "build": {
     "frontendDist": "../src"
   },

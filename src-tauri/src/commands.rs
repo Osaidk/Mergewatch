@@ -1,5 +1,4 @@
-//! Commands the window calls. They match the Electron app's window.api, one for one, so the
-//! window code works unchanged.
+//! Commands the window calls, through the window.api object that src/bridge.js provides.
 
 use crate::engine::{Engine, PrChange};
 use crate::github;

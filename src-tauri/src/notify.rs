@@ -12,7 +12,7 @@ pub fn app_user_model_id() -> &'static str {
     if cfg!(debug_assertions) {
         "{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe"
     } else {
-        "dev.mergewatch.tauri"
+        "dev.mergewatch.app"
     }
 }
 

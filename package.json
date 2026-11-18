@@ -1,9 +1,9 @@
 {
-  "name": "mergewatch-tauri",
-  "productName": "Mergewatch Tauri",
+  "name": "mergewatch",
+  "productName": "Mergewatch",
   "version": "0.1.0",
   "private": true,
-  "description": "Mergewatch on Tauri: desktop dashboard and notifications for your open GitHub pull requests. Works with github.com and GitHub Enterprise Server.",
+  "description": "Desktop dashboard and notifications for your open GitHub pull requests. Works with github.com and GitHub Enterprise Server.",
   "license": "MIT",
   "author": "Mergewatch contributors",
   "scripts": {

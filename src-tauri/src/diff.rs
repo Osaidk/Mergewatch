@@ -1,5 +1,5 @@
 //! Compares two polls and turns new activity into events, then groups them by person and PR.
-//! A port of the Electron app's diff.js. Pure functions, tested without the network.
+//! Pure functions, tested without the network.
 
 use crate::model::{Event, Pr, Snapshot};
 use crate::settings::Notify;

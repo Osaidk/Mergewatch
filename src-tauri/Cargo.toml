@@ -1,7 +1,7 @@
 [package]
 name = "mergewatch"
 version = "0.1.0"
-description = "Mergewatch on Tauri: your open GitHub pull requests in one window, with notifications."
+description = "Your open GitHub pull requests in one window, with notifications."
 authors = ["Mergewatch contributors"]
 license = "MIT"
 edition = "2021"

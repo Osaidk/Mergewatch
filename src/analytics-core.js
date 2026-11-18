@@ -1,8 +1,8 @@
 'use strict';
 
-// Analytics: commits, PR throughput, reviews, and where you rank in each repo. This is the
-// Electron app's analytics.js, moved into the window: analytics are needed only while the
-// window is open, so the code that runs in the tray stays small. compute() is pure and tested
+// Analytics: commits, PR throughput, reviews, and where you rank in each repo. They run in the
+// window because they're needed only while it's open, so the code that runs in the tray stays
+// small. compute() is pure and tested
 // with Node; load() reads GitHub through GhAnalytics.
 
 (function (root) {

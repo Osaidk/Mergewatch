@@ -1,4 +1,6 @@
 node_modules/
+# Installers that npm run build copies here.
+dist/
 # Rust build output normally goes to a local cache folder (see scripts/run.js).
 src-tauri/target/
 src-tauri/gen/

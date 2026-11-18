@@ -1,5 +1,5 @@
 //! Per-PR flags computed from poll data: your turn, last activity, stale, ready to merge, and
-//! who to ask for another review. A port of the Electron app's status.js.
+//! who to ask for another review.
 
 use crate::diff::is_bot;
 use crate::model::{Pr, ReReview, Review};
