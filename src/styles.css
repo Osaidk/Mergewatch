@@ -177,8 +177,8 @@ button:focus-visible, .pr-title:focus-visible, .activity-item:focus-visible {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 320px;
-  gap: 16px;
+  /* The middle column is the divider. Its 16px width doubles as the gap between the panels. */
+  grid-template-columns: minmax(360px, 1fr) 16px var(--side-width, 320px);
   padding: 16px;
 }
 .panel {
@@ -525,7 +525,21 @@ kbd {
 .act-icon.closed, .act-icon.ci_failed, .act-icon.conflict { color: var(--red); }
 .act-line { color: var(--text); }
 .act-line strong { font-weight: 600; }
-.act-pr { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Side panel text wraps instead of being cut off. Titles and messages stop at three lines; the
+   full text is in the tooltip. */
+.act-pr { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.act-title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  color: var(--text);
+}
+.act-line { overflow-wrap: anywhere; }
+/* In Activity, who did what leads; the PR it happened on is secondary. */
+.activity-list .act-title { color: var(--muted); font-size: 12.5px; }
+.activity-list .act-pr { color: var(--faint); }
 .act-time { color: var(--faint); font-size: 11.5px; }
 .activity-empty { padding: 24px 14px; color: var(--muted); font-size: 12px; }
 
@@ -695,7 +709,8 @@ dialog form { display: flex; flex-direction: column; max-height: calc(100vh - 50
 .test-result.fail { color: var(--red); }
 
 @media (max-width: 900px) {
-  .layout { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr) 200px; }
+  .layout { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr) 200px; gap: 16px; }
+  .v-splitter { display: none; }
   .side-time { display: none; }
 }
 @media (max-width: 640px) {
@@ -1024,14 +1039,11 @@ dialog form { display: flex; flex-direction: column; max-height: calc(100vh - 50
 .side-more { padding: 4px 14px 10px 40px; }
 
 /* Latest commits */
-.commit-msg { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.branch-line { display: flex; align-items: center; gap: 5px; min-width: 0; margin-top: 2px; color: var(--muted); font-size: 11.5px; }
+.branch-line { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 5px; min-width: 0; margin-top: 2px; color: var(--muted); font-size: 11.5px; }
 .branch-line svg { width: 12px; height: 12px; flex-shrink: 0; }
 .branch-line .branch {
-  max-width: 40%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   padding: 0 5px;
   border-radius: 4px;
   background: var(--accent-soft);
@@ -1054,7 +1066,28 @@ dialog form { display: flex; flex-direction: column; max-height: calc(100vh - 50
 }
 .merged-repo .count { color: var(--muted); font-variant-numeric: tabular-nums; }
 .merged-repo .repo-owner { color: var(--muted); font-weight: 400; }
-.merged-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Between the PR list and the side panel: drag to resize. */
+.v-splitter {
+  position: relative;
+  cursor: col-resize;
+  touch-action: none;
+  border-radius: 4px;
+}
+.v-splitter::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 4px;
+  height: 36px;
+  transform: translate(-50%, -50%);
+  border-radius: 2px;
+  background: var(--border);
+  transition: background 0.15s ease, height 0.15s ease;
+}
+.v-splitter:hover::after, .v-splitter.dragging::after { height: 64px; background: var(--accent); }
+.v-splitter:focus-visible { outline: 2px solid var(--accent); outline-offset: -4px; }
+body.resizing, body.resizing * { cursor: col-resize !important; user-select: none; }
 .merged-list .side-list { padding-top: 0; }
 
 /* ---------- Shared bits for the developer features ---------- */

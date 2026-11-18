@@ -1173,8 +1173,8 @@ function renderActivity() {
         el('span', { class: `act-icon ${e.type}` }, [icon(a.icon)]),
         el('div', {}, [
           line,
-          el('div', { class: 'act-pr', text: `${e.repo.split('/').pop()} #${e.number} · ${e.title}`, title: `${e.repo}#${e.number}: ${e.title}` }),
-          el('div', { class: 'act-time', text: ago(e.at) })
+          el('div', { class: 'act-title', text: e.title, title: e.title }),
+          el('div', { class: 'act-pr', text: `${e.repo.split('/').pop()} #${e.number} · ${ago(e.at)}`, title: `${e.repo}#${e.number} · ${new Date(e.at).toLocaleString()}` })
         ])
       ])
     ]));
@@ -1210,7 +1210,7 @@ function renderCommits() {
       }, [
         el('span', { class: 'act-icon' }, [icon('commit')]),
         el('div', {}, [
-          el('div', { class: 'act-line commit-msg', text: pr.lastCommitMessage || '(no message)', title: pr.lastCommitMessage || '' }),
+          el('div', { class: 'act-title', text: pr.lastCommitMessage || '(no message)', title: pr.lastCommitMessage || '' }),
           el('div', { class: 'act-pr', text: `${pr.repo.split('/').pop()} #${pr.number}${who ? ` · ${who}` : ''}`, title: `${pr.repo}#${pr.number}: ${pr.title}` }),
           el('div', { class: 'branch-line', title: `${pr.headRef} into ${pr.baseRef}` }, [
             icon('branch'),
@@ -1265,7 +1265,7 @@ function renderMerged() {
         }, [
           el('span', { class: 'act-icon merged' }, [icon('merged')]),
           el('div', {}, [
-            el('div', { class: 'act-line merged-title', text: m.title, title: m.title }),
+            el('div', { class: 'act-title', text: m.title, title: m.title }),
             el('div', { class: 'act-pr', text: `#${m.number}${m.headRef ? ` · ${m.headRef} → ${m.baseRef}` : ''}` }),
             el('div', { class: 'act-time', text: `Merged ${ago(m.mergedAt)}${by}`, title: new Date(m.mergedAt).toLocaleString() }),
             releaseChips(m)
@@ -1436,6 +1436,74 @@ for (const section of document.querySelectorAll('.side-section')) {
   });
 }
 applySideCollapsed();
+
+// ---------- Side panel width ----------
+
+// The divider between the PR list and the side panel. The width is a per-viewer preference,
+// kept in browser storage when available. The PR list always keeps at least 360px.
+const SIDE_DEFAULT = 320;
+const SIDE_MIN = 240;
+let sideWidth = SIDE_DEFAULT; // Applied now.
+let sidePreferred = SIDE_DEFAULT; // Chosen by dragging, kept when the window gets smaller.
+try {
+  const w = Number.parseInt(localStorage.getItem('mw.sideWidth'), 10);
+  if (w >= SIDE_MIN) sidePreferred = w;
+} catch { /* default */ }
+
+function sideMax() {
+  const layout = $('view-prs').getBoundingClientRect();
+  // A hidden view measures 0, so it doesn't limit the width.
+  if (!layout.width) return 900;
+  return Math.max(SIDE_MIN, Math.min(900, layout.width - 32 - 16 - 360));
+}
+
+function setSideWidth(w, save) {
+  sideWidth = Math.round(Math.min(sideMax(), Math.max(SIDE_MIN, w)));
+  if (save) sidePreferred = sideWidth;
+  $('view-prs').style.setProperty('--side-width', `${sideWidth}px`);
+  const bar = $('side-splitter');
+  bar.setAttribute('aria-valuenow', String(sideWidth));
+  bar.setAttribute('aria-valuemin', String(SIDE_MIN));
+  bar.setAttribute('aria-valuemax', String(sideMax()));
+  if (save) {
+    try { localStorage.setItem('mw.sideWidth', String(sideWidth)); } catch { /* not saved */ }
+  }
+}
+
+$('side-splitter').addEventListener('pointerdown', (e) => {
+  const bar = $('side-splitter');
+  const right = $('view-prs').getBoundingClientRect().right - 16; // The layout's right padding.
+  bar.setPointerCapture(e.pointerId);
+  bar.classList.add('dragging');
+  document.body.classList.add('resizing');
+  const move = (ev) => setSideWidth(right - ev.clientX, false);
+  const up = () => {
+    bar.classList.remove('dragging');
+    document.body.classList.remove('resizing');
+    bar.removeEventListener('pointermove', move);
+    bar.removeEventListener('pointerup', up);
+    bar.removeEventListener('pointercancel', up);
+    setSideWidth(sideWidth, true);
+  };
+  bar.addEventListener('pointermove', move);
+  bar.addEventListener('pointerup', up);
+  bar.addEventListener('pointercancel', up);
+  e.preventDefault();
+});
+$('side-splitter').addEventListener('keydown', (e) => {
+  // Left widens the side panel, because the divider moves left.
+  const step = { ArrowLeft: 20, ArrowRight: -20 }[e.key];
+  if (step) setSideWidth(sideWidth + step, true);
+  else if (e.key === 'Home') setSideWidth(sideMax(), true);
+  else if (e.key === 'End') setSideWidth(SIDE_MIN, true);
+  else return;
+  e.preventDefault();
+  e.stopPropagation();
+});
+$('side-splitter').addEventListener('dblclick', () => setSideWidth(SIDE_DEFAULT, true));
+// A smaller window can't fit a wide side panel, so the width shrinks to fit without being saved.
+window.addEventListener('resize', () => setSideWidth(sidePreferred, false));
+setSideWidth(sidePreferred, false);
 
 function renderSide() {
   renderActivity();
@@ -1861,6 +1929,7 @@ function setView(next) {
   $('view-prs').hidden = next !== 'prs';
   $('view-analytics').hidden = next !== 'analytics';
   $('view-comments').hidden = next !== 'comments';
+  if (next === 'prs') setSideWidth(sidePreferred, false);
   // The poll status and refresh button belong to the views built from each check.
   $('status').hidden = next === 'analytics';
   $('refresh').hidden = next === 'analytics';

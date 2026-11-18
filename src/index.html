@@ -307,8 +307,12 @@
       </div>
     </section>
 
+    <!-- Drag to change the side panel's width, or focus it and use the arrow keys. -->
+    <div class="v-splitter" id="side-splitter" role="separator" aria-orientation="vertical" aria-label="Resize the side panel"
+         aria-controls="side-panel" tabindex="0" title="Drag to resize. Double-click to reset."></div>
+
     <!-- Activity, latest commits, and merged PRs share one scrolling column. Each section collapses. -->
-    <aside class="panel activity side" aria-label="Activity, latest commits, and merged pull requests">
+    <aside class="panel activity side" id="side-panel" aria-label="Activity, latest commits, and merged pull requests">
       <div class="side-scroll" id="side-scroll">
         <section class="side-section" data-section="activity" aria-labelledby="activity-title">
           <div class="side-head">

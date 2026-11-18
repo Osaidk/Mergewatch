@@ -114,6 +114,12 @@ select its heading:
 
 Each section shows 8 entries at first. Select **Show all** to see the rest.
 
+To change the panel's width, drag the divider between it and the PR list, or
+select the divider and press the left or right arrow key. Double-click the
+divider to return to the default width. Titles, commit messages, and branch
+names wrap instead of being cut off; long titles stop at three lines, and the
+full text appears when you hover over them.
+
 ## Unblocking tools
 
 These features target the usual reasons a PR stalls. Each one can be turned off
