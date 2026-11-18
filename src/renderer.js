@@ -976,8 +976,40 @@ function viewPrs() {
     .filter((pr) => !q || pr.title.toLowerCase().includes(q) || pr.repo.toLowerCase().includes(q));
 }
 
+/** Fills one list with rows, grouped by repository when grouping is on, or with `empty`. */
+function fillList(wrap, prs, empty) {
+  wrap.replaceChildren();
+  if (!prs.length) {
+    wrap.append(...empty);
+    return;
+  }
+  if (!grouping.on) {
+    for (const pr of prs) wrap.append(row(pr));
+    return;
+  }
+  // Groups appear in the order of their first PR, so the chosen sort still applies across groups.
+  const groups = new Map();
+  for (const pr of prs) {
+    if (!groups.has(pr.repo)) groups.set(pr.repo, []);
+    groups.get(pr.repo).push(pr);
+  }
+  for (const [repo, list] of groups) {
+    const collapsed = grouping.collapsed.has(repo);
+    wrap.append(groupHeader(repo, list, collapsed));
+    if (!collapsed) for (const pr of list) wrap.append(row(pr));
+  }
+}
+
+/** What an empty list shows: loading rows, an error, or why nothing matches. */
+function emptyRows(q, title, text) {
+  const { data } = current;
+  if (!data.lastUpdated && data.error) return [emptyState('Could not load pull requests', 'Check the message above, or review your settings.')];
+  if (!data.lastUpdated) return skeletonRows(3);
+  if (q) return [emptyState('No matches', 'No pull requests match your search.')];
+  return [emptyState(title, text)];
+}
+
 function renderList() {
-  const wrap = $('cards');
   const q = $('search').value.trim().toLowerCase();
   const sort = $('sort').value;
   const prs = viewPrs()
@@ -989,32 +1021,105 @@ function renderList() {
 
   // Rows are rebuilt, so a menu opened on an old row must close.
   closeMenu();
-  wrap.replaceChildren();
-  if (prs.length) {
-    if (!grouping.on) {
-      for (const pr of prs) wrap.append(row(pr));
-      return;
-    }
-    // Groups appear in the order of their first PR, so the chosen sort still applies across groups.
-    const groups = new Map();
-    for (const pr of prs) {
-      if (!groups.has(pr.repo)) groups.set(pr.repo, []);
-      groups.get(pr.repo).push(pr);
-    }
-    for (const [repo, list] of groups) {
-      const collapsed = grouping.collapsed.has(repo);
-      wrap.append(groupHeader(repo, list, collapsed));
-      if (!collapsed) for (const pr of list) wrap.append(row(pr));
-    }
+  const on = splitActive();
+  applySplit(on);
+  if (!on) {
+    const none = current.data.prs.length
+      ? ['Nothing here', 'No pull requests match this view.']
+      : ['No open pull requests', 'Pull requests you open will appear here.'];
+    fillList($('cards'), prs, emptyRows(q, ...none));
     return;
   }
-  const { data } = current;
-  if (!data.lastUpdated && data.error) wrap.append(emptyState('Could not load pull requests', 'Check the message above, or review your settings.'));
-  else if (!data.lastUpdated) wrap.append(...skeletonRows(5));
-  else if (q) wrap.append(emptyState('No matches', 'No pull requests match your search.'));
-  else if (!data.prs.length) wrap.append(emptyState('No open pull requests', 'Pull requests you open will appear here.'));
-  else wrap.append(emptyState('Nothing here', 'No pull requests match this view.'));
+  const mine = prs.filter((p) => p.relation !== 'review-requested');
+  const review = prs.filter((p) => p.relation === 'review-requested');
+  $('pane-mine-count').textContent = String(mine.length);
+  $('pane-review-count').textContent = String(review.length);
+  fillList($('cards'), mine, emptyRows(q, 'Nothing here', 'None of your pull requests are in this view.'));
+  fillList($('review-cards'), review, emptyRows(q, 'Nothing to review',
+    filter === 'all' ? 'Pull requests that ask for your review appear here.' : 'No review requests are in this view.'));
 }
+
+// ---------- Split panes ----------
+
+// Your PRs on top, PRs that need your review below. Split and the divider's position are
+// per-viewer preferences, kept in browser storage when available.
+const split = { on: true, ratio: 0.6 };
+try {
+  const on = localStorage.getItem('mw.split');
+  if (on !== null) split.on = on === '1';
+  const r = Number.parseFloat(localStorage.getItem('mw.splitRatio'));
+  if (r >= 0.15 && r <= 0.85) split.ratio = r;
+} catch { /* defaults */ }
+
+/** Split needs review requests, which Settings can turn off. */
+const splitActive = () => split.on && !!current?.settings?.includeReviewRequests;
+
+function applySplit(on) {
+  const box = $('list-split');
+  box.classList.toggle('split', on);
+  box.style.setProperty('--top', `${split.ratio}fr`);
+  box.style.setProperty('--bottom', `${1 - split.ratio}fr`);
+  for (const head of box.querySelectorAll('.pane-head')) head.hidden = !on;
+  $('splitter').hidden = !on;
+  $('pane-review').hidden = !on;
+  $('splitter').setAttribute('aria-valuenow', String(Math.round(split.ratio * 100)));
+  const toggle = $('split-toggle');
+  toggle.hidden = !current?.settings?.includeReviewRequests;
+  toggle.setAttribute('aria-pressed', String(on));
+  if (!on) $('review-cards').replaceChildren();
+}
+
+function saveSplit() {
+  try {
+    localStorage.setItem('mw.split', split.on ? '1' : '0');
+    localStorage.setItem('mw.splitRatio', String(split.ratio));
+  } catch { /* not saved; still works for this session */ }
+}
+
+function setSplit(on) {
+  split.on = on;
+  saveSplit();
+  renderList();
+}
+
+function setRatio(r) {
+  split.ratio = Math.min(0.85, Math.max(0.15, r));
+  applySplit(splitActive());
+}
+
+$('split-toggle').addEventListener('click', () => setSplit(!split.on));
+$('splitter').setAttribute('aria-valuemin', '15');
+$('splitter').setAttribute('aria-valuemax', '85');
+$('splitter').addEventListener('pointerdown', (e) => {
+  const bar = $('splitter');
+  const box = $('list-split').getBoundingClientRect();
+  bar.setPointerCapture(e.pointerId);
+  bar.classList.add('dragging');
+  const move = (ev) => setRatio((ev.clientY - box.top) / (box.height - bar.offsetHeight));
+  const up = () => {
+    bar.classList.remove('dragging');
+    bar.removeEventListener('pointermove', move);
+    bar.removeEventListener('pointerup', up);
+    bar.removeEventListener('pointercancel', up);
+    saveSplit();
+  };
+  bar.addEventListener('pointermove', move);
+  bar.addEventListener('pointerup', up);
+  bar.addEventListener('pointercancel', up);
+  e.preventDefault();
+});
+$('splitter').addEventListener('keydown', (e) => {
+  const step = { ArrowUp: -0.05, ArrowDown: 0.05 }[e.key];
+  if (step) setRatio(split.ratio + step);
+  else if (e.key === 'Home') setRatio(0.15);
+  else if (e.key === 'End') setRatio(0.85);
+  else return;
+  e.preventDefault();
+  e.stopPropagation();
+  saveSplit();
+});
+// Double-click puts the divider back in the middle.
+$('splitter').addEventListener('dblclick', () => { setRatio(0.5); saveSplit(); });
 
 // ---------- Activity ----------
 
@@ -1781,7 +1886,7 @@ $('sort').addEventListener('change', renderList);
 // ---------- Keyboard shortcuts ----------
 
 function visibleRows() {
-  return [...document.querySelectorAll('#cards .pr')];
+  return [...document.querySelectorAll('#view-prs .pr-list .pr')];
 }
 
 function selectRow(step) {
@@ -1818,6 +1923,7 @@ document.addEventListener('keydown', (e) => {
     case '/': setView('prs'); $('search').focus(); break;
     case ',': openSettings(); break;
     case 'g': case 'G': if (view === 'prs') setGrouping(!grouping.on); break;
+    case 'v': case 'V': if (view === 'prs' && current?.settings?.includeReviewRequests) setSplit(!split.on); break;
     case 'c': case 'C': if (view === 'analytics') window.AnalyticsView?.toggleCustomize(); break;
     case '?': $('shortcuts').showModal(); break;
     case 'j': case 'J': if (view === 'prs') selectRow(1); break;
@@ -1825,7 +1931,7 @@ document.addEventListener('keydown', (e) => {
     case 'Enter': case 'o': case 'O': if (pr) window.api.openPr(pr.url, pr.id); break;
     case 'm': case 'M': if (pr) window.api.markRead(pr.id); break;
     case 's': case 'S': {
-      const btn = document.querySelector(`#cards .pr[data-id="${CSS.escape(selectedId || '')}"] .row-more`);
+      const btn = document.querySelector(`#view-prs .pr-list .pr[data-id="${CSS.escape(selectedId || '')}"] .row-more`);
       if (pr && btn) openMenu(btn, pr);
       break;
     }
@@ -1857,7 +1963,7 @@ function focusPr(prId) {
   setView('prs');
   const pr = current?.data?.prs.find((p) => p.id === prId);
   if (!pr) return;
-  const rowFor = () => document.querySelector(`#cards .pr[data-id="${CSS.escape(prId)}"]`);
+  const rowFor = () => document.querySelector(`#view-prs .pr-list .pr[data-id="${CSS.escape(prId)}"]`);
   if (grouping.on && grouping.collapsed.delete(pr.repo)) saveGrouping();
   selectedId = prId;
   renderList();

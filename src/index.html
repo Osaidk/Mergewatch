@@ -265,6 +265,7 @@
           <dt><kbd>M</kbd></dt><dd>Mark the selected pull request as read</dd>
           <dt><kbd>S</kbd></dt><dd>Open the menu for the selected pull request</dd>
           <dt><kbd>G</kbd></dt><dd>Group pull requests by repository</dd>
+          <dt><kbd>V</kbd></dt><dd>Split your pull requests and review requests into two panes</dd>
           <dt><kbd>C</kbd></dt><dd>Customize the analytics layout</dd>
           <dt><kbd>,</kbd></dt><dd>Settings</dd>
           <dt><kbd>?</kbd></dt><dd>Show these shortcuts</dd>
@@ -282,6 +283,7 @@
         <div class="list-tools">
           <input id="search" type="search" placeholder="Search" aria-label="Search by title or repository">
           <button id="edit-view" type="button" class="btn" hidden>Edit view</button>
+          <button id="split-toggle" type="button" class="btn toggle" aria-pressed="true" title="Show your pull requests and review requests in separate panes (V)">Split</button>
           <button id="group-toggle" type="button" class="btn toggle" aria-pressed="false" title="Group by repository (G)">Group by repo</button>
           <select id="sort" aria-label="Sort">
             <option value="updated">Recently updated</option>
@@ -290,7 +292,19 @@
           </select>
         </div>
       </div>
-      <ul class="pr-list" id="cards"></ul>
+      <!-- Split: your pull requests on top, pull requests that need your review below. Drag the
+           divider, or focus it and use the arrow keys, to resize. -->
+      <div class="list-split" id="list-split">
+        <div class="list-pane" id="pane-mine">
+          <div class="pane-head" hidden><h2>Your pull requests</h2><span class="count" id="pane-mine-count"></span></div>
+          <ul class="pr-list" id="cards"></ul>
+        </div>
+        <div class="splitter" id="splitter" role="separator" aria-orientation="horizontal" aria-label="Resize the panes" aria-controls="pane-mine pane-review" tabindex="0" hidden></div>
+        <div class="list-pane" id="pane-review" hidden>
+          <div class="pane-head"><h2>Needs your review</h2><span class="count" id="pane-review-count"></span></div>
+          <ul class="pr-list" id="review-cards"></ul>
+        </div>
+      </div>
     </section>
 
     <!-- Activity, latest commits, and merged PRs share one scrolling column. Each section collapses. -->

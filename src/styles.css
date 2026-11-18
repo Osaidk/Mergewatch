@@ -253,7 +253,43 @@ button:focus-visible, .pr-title:focus-visible, .activity-item:focus-visible {
 .list-tools { display: flex; gap: 8px; padding: 7px 0; }
 .list-tools input { width: 200px; }
 
-.pr-list { list-style: none; margin: 0; padding: 0; overflow-y: auto; flex: 1; }
+.pr-list { list-style: none; margin: 0; padding: 0; overflow-y: auto; flex: 1; min-height: 0; }
+
+/* Split: your PRs on top, review requests below, with a divider you can drag. */
+.list-split { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.list-split.split { display: grid; grid-template-rows: minmax(96px, var(--top, 3fr)) 8px minmax(96px, var(--bottom, 2fr)); }
+.list-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.pane-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  border-bottom: 1px solid var(--border-muted);
+  background: var(--panel);
+}
+.pane-head h2 { font-size: 11.5px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.splitter {
+  position: relative;
+  cursor: row-resize;
+  touch-action: none;
+  background: var(--subtle);
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+}
+.splitter::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 28px;
+  height: 3px;
+  transform: translate(-50%, -50%);
+  border-top: 1px solid var(--axis);
+  border-bottom: 1px solid var(--axis);
+}
+.splitter:hover, .splitter.dragging { background: var(--accent-soft); }
+.splitter:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.splitter:hover::after, .splitter.dragging::after { border-color: var(--accent); }
 .btn.toggle[aria-pressed="true"] { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); color: var(--accent); }
 .group-head {
   position: sticky;

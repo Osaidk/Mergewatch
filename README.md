@@ -63,6 +63,11 @@ show a warning the first time someone opens the app.
   in one notification when quiet hours end.
 - **Group by repository:** Select **Group by repo**, or press **G**, to group
   PRs under collapsible repository headings.
+- **Split panes:** Your PRs appear on top and PRs that need your review appear
+  below, each with its own count and scroll bar. Drag the divider to resize the
+  panes, or double-click it to center it. To show one list instead, select
+  **Split** or press **V**. Split needs **Include pull requests that request my
+  review** in **Settings**. Tabs, search, and sorting apply to both panes.
 - **PR size:** Each row shows lines added and removed.
 - **Names:** People show by their GitHub profile name when they have one.
 - **Side panel:** A scrolling column next to the PR list. See
@@ -222,6 +227,7 @@ Shortcuts work when you're not typing in a field.
 | **M** | Mark the selected pull request as read |
 | **S** | Open the menu for the selected pull request: snooze, mute, draft, or ask again |
 | **G** | Group pull requests by repository |
+| **V** | Split your pull requests and review requests into two panes, or join them |
 | **C** | Customize the analytics layout |
 | **,** | Open **Settings** |
 | **?** | Show all shortcuts |
