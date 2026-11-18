@@ -8,6 +8,8 @@ use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 
 pub const MAIN: &str = "main";
 
+const WEBVIEW2_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-component-update";
+
 pub fn show_window(app: &AppHandle) {
     if let Some(w) = app.get_webview_window(MAIN) {
         let _ = w.unminimize();
@@ -25,6 +27,10 @@ pub fn show_window(app: &AppHandle) {
             .title("Mergewatch")
             .inner_size(1100.0, 760.0)
             .min_inner_size(560.0, 400.0)
+            // Tauri's default WebView2 flags, plus no component updates. Without it, WebView2
+            // downloads Edge components the app never uses, such as a video DRM module, ad-filter
+            // lists, and speech recognition: about 57 MB. Other platforms ignore these flags.
+            .additional_browser_args(WEBVIEW2_ARGS)
             // Hidden until drawn, so there's no blank frame first.
             .visible(false)
             .on_page_load(|w, payload| {

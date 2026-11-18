@@ -46,6 +46,11 @@ With the window open, both apps run a Chromium web view, so memory is about the
 same. With the window closed, Tauri shuts the web view down and only the Rust
 engine keeps running.
 
+WebView2 normally downloads Edge components into the app's data folder, such as
+a video DRM module, ad-filter lists, and speech recognition, about 57 MB in all.
+Mergewatch uses none of them, so it starts WebView2 with `--disable-component-update`.
+Its web view folder holds about 10 MB of caches instead of about 70 MB.
+
 ## Requirements
 
 - [Node.js](https://nodejs.org/) 20 or later.
