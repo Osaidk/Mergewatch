@@ -166,7 +166,7 @@ impl Default for Settings {
             host: "github.com".into(),
             token_source: "gh".into(),
             interval_seconds: 60,
-            include_review_requests: false,
+            include_review_requests: true,
             ignore_bots: true,
             notify: Notify::default(),
             stale_days: 3,
@@ -407,6 +407,7 @@ mod tests {
         let d = Settings::default();
         assert!(d.features.threads && d.features.quick_switcher);
         assert!(!d.features.rainmeter && !d.features.releases);
+        assert!(d.include_review_requests);
         let (s, _) = apply_form(&d, &json!({
             "features": { "threads": false, "releases": true, "bogus": true },
             "mutedRepos": ["o/r", "bad repo", "o/r/x"], "switcherShortcut": "Ctrl+Alt+K"

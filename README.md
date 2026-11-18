@@ -234,7 +234,7 @@ Shortcuts work when you're not typing in a field.
 | **GitHub host** | `github.com`, or your Enterprise Server host. |
 | **Sign in with** | GitHub CLI, or a personal access token. A token is kept in Windows Credential Manager, the macOS Keychain, or the Linux Secret Service. |
 | **Check every** | How often to check, from 10 to 3,600 seconds. GitHub suggests 60 seconds or more. |
-| **Include pull requests that request my review** | Adds PRs where your review is requested. |
+| **Include pull requests that request my review** | Adds PRs where you or one of your teams is asked to review, with their own **Review requests** tab. On by default. Each check then costs about 7 points instead of 4. |
 | **Ignore activity from bots** | Skips accounts such as `github-actions` and `dependabot[bot]`. |
 | **Stale after** | Days without activity before a PR is marked stale. The default is 3. Set it to 0 to turn this off. |
 | **Keep merged** | Days merged PRs stay in the side panel's **Merged** list, from 1 to 7. The default is 1. |
