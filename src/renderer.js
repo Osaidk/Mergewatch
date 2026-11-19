@@ -39,7 +39,10 @@ const ICONS = {
   sun: { d: ['M8 1.75v1.5', 'M8 12.75v1.5', 'M1.75 8h1.5', 'M12.75 8h1.5', 'M3.58 3.58l1.06 1.06', 'M11.36 11.36l1.06 1.06', 'M3.58 12.42l1.06-1.06', 'M11.36 4.64l1.06-1.06'], c: [[8, 8, 2.75]] },
   moon: { d: ['M13.25 9.6A5.5 5.5 0 0 1 6.4 2.75a5.5 5.5 0 1 0 6.85 6.85z'] },
   monitor: { d: ['M2.25 3.25h11.5v7.5H2.25z', 'M5.75 13.75h4.5', 'M8 10.75v3'] },
-  rocket: { d: ['M8 2c2.5 1.5 3.5 4 3 7l-1.5 1.5h-3L5 9c-.5-3 .5-5.5 3-7z', 'M6 12.5 5 14', 'M10 12.5l1 1.5'], c: [[8, 6.5, 1]] }
+  rocket: { d: ['M8 2c2.5 1.5 3.5 4 3 7l-1.5 1.5h-3L5 9c-.5-3 .5-5.5 3-7z', 'M6 12.5 5 14', 'M10 12.5l1 1.5'], c: [[8, 6.5, 1]] },
+  userPlus: { d: ['M2.5 13.5c0-2.5 1.75-4 4-4s4 1.5 4 4', 'M12.5 4.5v4', 'M10.5 6.5h4'], c: [[6.5, 5, 2.25]] },
+  reply: { d: ['M6.5 4 2.5 8l4 4', 'M2.75 8h6.5a4 4 0 0 1 4 4v.5'] },
+  auto: { d: ['M4 5.25v5.5', 'M4 5.5c.5 1.75 2.5 2.5 5 2.5', 'M11.5 6l2 2-2 2'], c: [[4, 3.5, 1.75], [4, 12.5, 1.75]] }
 };
 
 function icon(name, title) {
@@ -147,8 +150,8 @@ function displayName(login) {
   return current?.people?.[login] || login;
 }
 
-/** Names joined for display, such as "Reed Hamilton, ss237868". */
-const names = (logins) => logins.map(displayName).join(', ');
+/** Names joined for display, such as "Reed Hamilton, ss237868". You show as "you". */
+const names = (logins) => logins.map((l) => (l.toLowerCase() === String(current?.data?.viewer || '').toLowerCase() ? 'you' : displayName(l))).join(', ');
 
 /** Latest decisive review per reviewer, such as { alice: 'APPROVED' }. */
 function latestReviews(pr) {
@@ -190,19 +193,28 @@ const CI = {
   EXPECTED: { cls: 'pending', icon: 'dot', label: 'Checks expected' }
 };
 
+/** Your PR, as opposed to one that asks for your review or that you reviewed. */
+const isMine = (pr) => pr.relation === 'author';
+
 const FILTERS = [
   ['all', 'All', () => true],
   ['turn', 'Your turn', (pr) => !!pr.yourTurn],
-  ['attention', 'Needs attention', (pr, s) => pr.yourTurn || pr.reviewDecision === 'CHANGES_REQUESTED' || !!s.unread[pr.id]
-    || pr.ciState === 'FAILURE' || pr.ciState === 'ERROR' || pr.mergeable === 'CONFLICTING'],
-  ['waiting', 'Awaiting review', (pr) => pr.relation === 'author' && pr.reviewDecision === 'REVIEW_REQUIRED' && !pr.isDraft && !approvalInfo(pr).any],
-  // Any approval counts here. Partly approved PRs carry a "Partially approved" label.
-  ['approved', 'Approved', (pr) => approvalInfo(pr).any],
+  // A PR you reviewed needs your attention only when it's your turn or has news.
+  ['attention', 'Needs attention', (pr, s) => pr.yourTurn || !!s.unread[pr.id] || (pr.relation !== 'reviewed'
+    && (pr.reviewDecision === 'CHANGES_REQUESTED' || pr.ciState === 'FAILURE' || pr.ciState === 'ERROR' || pr.mergeable === 'CONFLICTING'))],
+  ['waiting', 'Awaiting review', (pr) => isMine(pr) && pr.reviewDecision === 'REVIEW_REQUIRED' && !pr.isDraft && !approvalInfo(pr).any],
+  // Your PRs with any approval, and other people's PRs you approved. Partly approved PRs carry a
+  // "Partially approved" label.
+  ['approved', 'Approved', (pr) => (isMine(pr) ? approvalInfo(pr).any : pr.viewerReview === 'APPROVED')],
   ['ready', 'Ready to merge', (pr) => !!pr.readyToMerge],
   ['stale', 'Stale', (pr) => !!pr.stale],
-  ['drafts', 'Drafts', (pr) => pr.isDraft],
-  ['review', 'Review requests', (pr) => pr.relation === 'review-requested']
+  ['drafts', 'Drafts', (pr) => isMine(pr) && pr.isDraft],
+  ['review', 'Review requests', (pr) => pr.relation === 'review-requested'],
+  ['reviewed', 'Reviewed by you', (pr) => pr.relation === 'reviewed']
 ];
+
+/** Tabs that appear only when they have something, unless selected. */
+const HIDE_WHEN_EMPTY = new Set(['drafts', 'review', 'reviewed', 'stale', 'ready']);
 
 // ---------- Updating indicator ----------
 
@@ -383,10 +395,9 @@ function renderFilters() {
     onclick: () => { filter = key; render(); }
   }, [document.createTextNode(label), el('span', { class: 'count', text: String(count) })]);
   for (const [key, label, test] of FILTERS) {
-    if (key === 'review' && !current.settings.includeReviewRequests) continue;
+    if ((key === 'review' || key === 'reviewed') && !current.settings.includeReviewRequests) continue;
     const count = current.data.prs.filter((pr) => test(pr, current)).length;
-    // Drafts, Review requests, Stale, and Ready to merge only appear when they have something, unless selected.
-    if ((key === 'drafts' || key === 'review' || key === 'stale' || key === 'ready') && count === 0 && filter !== key) continue;
+    if (HIDE_WHEN_EMPTY.has(key) && count === 0 && filter !== key) continue;
     wrap.append(tab(key, label, count));
   }
   for (const v of savedViews()) {
@@ -401,7 +412,9 @@ function renderFilters() {
 
 function reviewSummary(pr) {
   const reviews = latestReviews(pr);
-  const by = (state) => Object.keys(reviews).filter((k) => reviews[k] === state);
+  // On someone else's PR, your own review shows as a label or "You approved" instead.
+  const others = (k) => isMine(pr) || k.toLowerCase() !== viewerLogin();
+  const by = (state) => Object.keys(reviews).filter((k) => reviews[k] === state && others(k));
   const approved = by('APPROVED');
   const changes = by('CHANGES_REQUESTED');
   const waiting = pr.requestedReviewers.filter((r) => !reviews[r]);
@@ -674,6 +687,7 @@ function blockedChip(pr) {
   let text;
   let cls = b.kind;
   if (b.kind === 'reviewers') text = b.who.length === 1 ? `On ${displayName(b.who[0])}` : b.who.length ? `On ${b.who.length} reviewers` : 'On reviewers';
+  else if (b.kind === 'author') { text = `On ${displayName(b.who[0] || pr.author)}`; cls = 'reviewers'; }
   else if (b.kind === 'ci') { text = b.who.length ? 'On you' : 'On CI'; cls = b.who.length ? 'you' : 'ci'; }
   else text = 'On you';
   return el('span', { class: `blocked ${cls}`, title: blockedReason(pr) }, [document.createTextNode(text)]);
@@ -785,8 +799,23 @@ $('review-form').addEventListener('submit', async (e) => {
   toast({ APPROVE: `Approved #${pr.number}.`, COMMENT: `Commented on #${pr.number}.`, REQUEST_CHANGES: `Asked for changes on #${pr.number}.` }[event]);
 });
 
-/** Approve and other review buttons, on PRs you can review. */
-function reviewActions(pr) {
+/** Your review on someone else's PR, as a label. */
+const YOUR_REVIEW = {
+  APPROVED: { cls: 'approved', text: 'You approved an older commit', title: 'Commits were pushed after your approval. Approve again to cover the latest changes.' },
+  CHANGES_REQUESTED: { cls: 'changes', text: 'You requested changes', title: 'It stays here until it merges or closes.' },
+  COMMENTED: { cls: '', text: 'You commented', title: 'You left a review comment. It stays here until it merges or closes.' }
+};
+
+/** The buttons under a PR: Merge on yours, Approve and Review on other people's. */
+function prActions(pr) {
+  if (canMerge(pr)) {
+    return el('div', { class: 'pr-actions' }, [
+      el('button', {
+        class: 'act-btn approve', type: 'button', title: `Merge into ${pr.baseRef} on GitHub`,
+        onclick: () => openMerge(pr, 'merge')
+      }, [icon('merged'), document.createTextNode(mergeLabel(pickMethod(pr)))])
+    ]);
+  }
   if (youApproved(pr) && pr.author.toLowerCase() !== viewerLogin()) {
     return el('div', { class: 'pr-actions' }, [el('span', { class: 'you-approved' }, [icon('check'), document.createTextNode('You approved')])]);
   }
@@ -795,6 +824,179 @@ function reviewActions(pr) {
     el('button', { class: 'act-btn approve', type: 'button', title: 'Approve this pull request on GitHub', onclick: () => openReview(pr, 'APPROVE') }, [icon('check'), document.createTextNode('Approve')]),
     el('button', { class: 'act-btn', type: 'button', title: 'Comment or ask for changes', onclick: () => openReview(pr, 'COMMENT') }, [icon('comment'), document.createTextNode('Review')])
   ]);
+}
+
+// ---------- Merging ----------
+
+const MERGE_TEXT = {
+  MERGE: { label: 'Merge', hint: 'Adds all commits to the base branch with a merge commit.' },
+  SQUASH: { label: 'Squash and merge', hint: 'Combines all commits into one commit on the base branch.' },
+  REBASE: { label: 'Rebase and merge', hint: 'Adds each commit to the base branch, without a merge commit.' }
+};
+const mergeLabel = (method) => MERGE_TEXT[method]?.label || 'Merge';
+
+/** The method to offer first: the one you used last in the repository, or the first allowed. */
+function pickMethod(pr) {
+  const allowed = pr.mergeMethods || [];
+  return allowed.includes(pr.defaultMergeMethod) ? pr.defaultMergeMethod : allowed[0] || 'MERGE';
+}
+
+/** Your PR that GitHub would merge now: ready, or clean with nothing required. */
+function canMerge(pr) {
+  return isMine(pr) && pr.viewerCanUpdate && !pr.isDraft && (pr.mergeMethods || []).length > 0
+    && (pr.readyToMerge || ['CLEAN', 'HAS_HOOKS', 'UNSTABLE'].includes(pr.mergeState));
+}
+
+/** Your PR that can wait for its requirements and merge by itself. */
+const canAutoMerge = (pr) => isMine(pr) && pr.viewerCanUpdate && !pr.autoMerge && pr.autoMergeAllowed
+  && pr.viewerCanEnableAutoMerge && (pr.mergeMethods || []).length > 0;
+
+let mergeFor = null; // { pr, mode: 'merge' or 'auto' }
+
+/** Opens the merge dialog. mode 'merge' merges now; 'auto' turns on auto-merge. */
+function openMerge(pr, mode) {
+  mergeFor = { pr, mode };
+  const box = $('merge-methods');
+  const first = pickMethod(pr);
+  box.replaceChildren(...(pr.mergeMethods || []).map((m) => el('label', {}, [
+    el('input', { type: 'radio', name: 'merge-method', value: m, checked: m === first ? '' : null }),
+    el('span', { text: mergeLabel(m) })
+  ])));
+  $('merge-title').textContent = mode === 'auto' ? 'Turn on auto-merge' : 'Merge pull request';
+  $('merge-pr').textContent = `${pr.repo.split('/').pop()} #${pr.number} · ${pr.title}`;
+  $('merge-status').textContent = '';
+  $('merge-status').className = 'test-result';
+  updateMergeForm();
+  $('merge-dialog').showModal();
+  $('merge-submit').focus();
+}
+
+function mergeMethod() {
+  return $('merge-form').elements['merge-method']?.value || pickMethod(mergeFor.pr);
+}
+
+function updateMergeForm() {
+  if (!mergeFor) return;
+  const { pr, mode } = mergeFor;
+  const m = mergeMethod();
+  $('merge-hint').textContent = mode === 'auto'
+    ? `${MERGE_TEXT[m]?.hint || ''} GitHub merges it into ${pr.baseRef} after the required reviews and checks pass.`
+    : `${MERGE_TEXT[m]?.hint || ''} Merges ${pr.headRef} into ${pr.baseRef}. If someone pushes first, GitHub stops the merge, and you can look again.`;
+  $('merge-submit').textContent = mode === 'auto' ? `Turn on: ${mergeLabel(m)}` : mergeLabel(m);
+}
+
+$('merge-form').addEventListener('change', updateMergeForm);
+$('merge-form').addEventListener('submit', async (e) => {
+  if (e.submitter?.value === 'close') return;
+  e.preventDefault();
+  if (!mergeFor) return;
+  const { pr, mode } = mergeFor;
+  const method = mergeMethod();
+  const submit = $('merge-submit');
+  submit.disabled = true;
+  $('merge-status').textContent = mode === 'auto' ? 'Turning on…' : 'Merging…';
+  const r = await (mode === 'auto' ? window.api.setAutoMerge(pr.id, true, method) : window.api.mergePr(pr.id, method))
+    .catch((err) => ({ ok: false, error: String(err) }));
+  submit.disabled = false;
+  if (!r.ok) {
+    $('merge-status').textContent = r.error;
+    $('merge-status').className = 'test-result fail';
+    return;
+  }
+  $('merge-dialog').close();
+  toast(mode === 'auto' ? `Auto-merge is on for #${pr.number}.` : `Merged #${pr.number} into ${pr.baseRef}.`);
+});
+
+async function disableAutoMerge(pr) {
+  const r = await window.api.setAutoMerge(pr.id, false, null);
+  if (r.ok) toast(`Auto-merge is off for #${pr.number}.`);
+  else toast(`Could not turn off auto-merge: ${r.error}`, 'error');
+}
+
+// ---------- Adding reviewers ----------
+
+let reviewersFor = null;
+
+/** People who reviewed your other PRs in the same repository, most frequent first. */
+function recentReviewers(pr) {
+  const counts = new Map();
+  for (const p of current.data.prs) {
+    if (!isMine(p) || p.repo !== pr.repo) continue;
+    for (const login of new Set([...(p.reviews || []).map((r) => r.author), ...(p.requestedReviewers || [])])) {
+      counts.set(login, (counts.get(login) || 0) + 1);
+    }
+  }
+  return [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([login]) => login);
+}
+
+/** Opens the Add reviewers dialog, with people to pick from. */
+async function openReviewers(pr) {
+  reviewersFor = pr;
+  $('reviewers-pr').textContent = `${pr.repo.split('/').pop()} #${pr.number} · ${pr.title}`;
+  $('reviewers-input').value = '';
+  $('reviewers-status').textContent = '';
+  $('reviewers-status').className = 'test-result';
+  const skip = new Set([pr.author, viewerLogin(), ...(pr.requestedReviewers || [])].map((l) => String(l).toLowerCase()));
+  const fill = (logins) => {
+    const box = $('reviewers-pick');
+    const chosen = new Set([...box.querySelectorAll('input:checked')].map((i) => i.value));
+    const list = [...new Set(logins)].filter((l) => !skip.has(l.toLowerCase()) && !/\[bot\]$/i.test(l));
+    box.replaceChildren(...(list.length ? list.map((login) => el('label', { class: 'check' }, [
+      el('input', { type: 'checkbox', value: login, checked: chosen.has(login) ? '' : null }),
+      document.createTextNode(` ${displayName(login) === login ? login : `${displayName(login)} (${login})`}`)
+    ])) : [el('small', { text: 'No suggestions. Type logins in the box.' })]));
+  };
+  const recent = recentReviewers(pr);
+  fill(recent);
+  $('reviewers-dialog').showModal();
+  $('reviewers-input').focus();
+  const r = await window.api.suggestReviewers(pr.id).catch(() => null);
+  if (reviewersFor !== pr || !r?.ok) return;
+  for (const p of r.people) if (p.name && current.people) current.people[p.login] ||= p.name;
+  fill([...r.people.map((p) => p.login), ...recent]);
+}
+
+$('reviewers-form').addEventListener('submit', async (e) => {
+  if (e.submitter?.value === 'close') return;
+  e.preventDefault();
+  const pr = reviewersFor;
+  if (!pr) return;
+  const typed = $('reviewers-input').value.split(/[\s,]+/).map((s) => s.trim().replace(/^@/, '')).filter(Boolean);
+  const picked = [...$('reviewers-pick').querySelectorAll('input:checked')].map((i) => i.value);
+  const names = [...new Set([...picked, ...typed])];
+  const status = $('reviewers-status');
+  if (!names.length) {
+    status.textContent = 'Pick someone, or type a login.';
+    status.className = 'test-result fail';
+    return;
+  }
+  $('reviewers-submit').disabled = true;
+  status.textContent = 'Sending…';
+  status.className = 'test-result';
+  const r = await window.api.addReviewers(pr.id, names).catch((err) => ({ ok: false, error: String(err) }));
+  $('reviewers-submit').disabled = false;
+  if (!r.ok) {
+    status.textContent = r.error;
+    status.className = 'test-result fail';
+    return;
+  }
+  $('reviewers-dialog').close();
+  toast(`Asked ${names.map((n) => displayName(n)).join(', ')} to review #${pr.number}.`);
+});
+
+// ---------- Copying ----------
+
+/** Commands that check out a PR's branch: from the same repository, or from a fork. */
+function checkoutCommand(pr) {
+  const branch = pr.headRef;
+  return pr.crossRepo
+    ? `git fetch origin pull/${pr.number}/head:${branch} && git switch ${branch}`
+    : `git fetch origin ${branch} && git switch ${branch}`;
+}
+
+async function copyAndSay(text, what) {
+  if (await copyText(text)) toast(`Copied ${what}.`);
+  else toast(`Could not copy ${what}.`, 'error');
 }
 
 let selectedId = null; // The PR picked with J and K.
@@ -826,6 +1028,11 @@ function snoozeInfo(prId) {
 function openMenu(button, pr) {
   if (menuFor === button) { closeMenu(); return; }
   closeMenu();
+  placeMenu(button, rowMenuItems(pr));
+}
+
+/** The row menu's items: changes on GitHub, copying, and snoozing. */
+function rowMenuItems(pr) {
   const snoozed = !!snoozeInfo(pr.id);
   const item = (label, mode) => el('button', {
     type: 'button', role: 'menuitem', class: 'menu-item', text: label,
@@ -837,7 +1044,11 @@ function openMenu(button, pr) {
   });
   const items = [];
   // Changes on GitHub, for your own PRs.
-  if (pr.relation === 'author' && pr.viewerCanUpdate) {
+  if (isMine(pr) && pr.viewerCanUpdate) {
+    if (canMerge(pr)) items.push(action(`${mergeLabel(pickMethod(pr))}…`, () => openMerge(pr, 'merge')));
+    if (pr.autoMerge && pr.viewerCanDisableAutoMerge !== false) items.push(action('Turn off auto-merge', () => disableAutoMerge(pr)));
+    else if (canAutoMerge(pr)) items.push(action('Turn on auto-merge…', () => openMerge(pr, 'auto')));
+    items.push(action('Add reviewers…', () => openReviewers(pr)));
     if (pr.reReview?.length) items.push(action(`Ask ${names(pr.reReview.map((r) => r.login))} to review again`, () => reRequestReview(pr)));
     if (feature('conflicts') && pr.mergeable !== 'CONFLICTING' && (pr.behindBy > 0 || pr.mergeState === 'BEHIND')) {
       items.push(action(`Update branch from ${pr.baseRef}`, () => updateBranch(pr)));
@@ -852,10 +1063,11 @@ function openMenu(button, pr) {
     items.push(action('Request changes…', () => openReview(pr, 'REQUEST_CHANGES')));
     items.push(el('div', { class: 'menu-sep' }));
   }
-  items.push(action('Copy link', async () => {
-    if (await copyText(pr.url)) toast(`Copied the link to #${pr.number}.`);
-    else toast('Could not copy the link.', 'error');
-  }));
+  items.push(action('Copy link', () => copyAndSay(pr.url, `the link to #${pr.number}`)));
+  if (pr.headRef) {
+    items.push(action('Copy branch name', () => copyAndSay(pr.headRef, `the branch name ${pr.headRef}`)));
+    items.push(action('Copy checkout command', () => copyAndSay(checkoutCommand(pr), `the command that checks out ${pr.headRef}`)));
+  }
   items.push(el('div', { class: 'menu-sep' }));
   items.push(
     item('Snooze for 1 hour', '1h'),
@@ -872,7 +1084,7 @@ function openMenu(button, pr) {
       window.api.muteRepo(pr.repo, true);
       toast(`No notifications from ${pr.repo}. To undo, open the row menu or Settings.`);
     }));
-  placeMenu(button, items);
+  return items;
 }
 
 /** Shows the shared menu under a button, or above it when there's no room below. */
@@ -886,6 +1098,20 @@ function placeMenu(button, items) {
   menu.style.top = `${r.bottom + 4 + h > window.innerHeight ? r.top - h - 4 : r.bottom + 4}px`;
   button.setAttribute('aria-expanded', 'true');
   menuFor = button;
+  menu.querySelector('button')?.focus();
+}
+
+/** Shows the shared menu at a point, such as where you right-clicked. anchor is the button the
+ *  menu belongs to. */
+function placeMenuAt(x, y, anchor, items) {
+  menu.replaceChildren(...items);
+  menu.hidden = false;
+  const w = menu.offsetWidth;
+  const h = menu.offsetHeight;
+  menu.style.left = `${Math.max(8, Math.min(x, window.innerWidth - w - 8))}px`;
+  menu.style.top = `${y + h > window.innerHeight - 8 ? Math.max(8, y - h) : y}px`;
+  anchor.setAttribute('aria-expanded', 'true');
+  menuFor = anchor;
   menu.querySelector('button')?.focus();
 }
 
@@ -928,7 +1154,9 @@ function row(pr) {
       class: 'label turn', text: 'Your turn',
       title: pr.relation === 'review-requested'
         ? 'Your review is requested'
-        : `A reviewer responded ${ago(pr.yourTurnSince)}, after your last comment or commit`
+        : pr.relation === 'reviewed'
+          ? `${displayName(pr.author)} responded ${ago(pr.yourTurnSince)}, after your last review`
+          : `A reviewer responded ${ago(pr.yourTurnSince)}, after your last comment or commit`
     }));
   }
   if (pr.stale) {
@@ -955,6 +1183,15 @@ function row(pr) {
   }
   if (pr.isDraft) labels.push(el('span', { class: 'label', text: 'Draft' }));
   if (pr.relation === 'review-requested') labels.push(el('span', { class: 'label', text: 'Review requested' }));
+  const yours = YOUR_REVIEW[pr.viewerReview];
+  // An approval on the latest commit shows as "You approved" next to the review buttons instead.
+  if (pr.relation === 'reviewed' && yours && !youApproved(pr)) labels.push(el('span', { class: `label ${yours.cls}`, text: yours.text, title: yours.title }));
+  if (pr.autoMerge) {
+    labels.push(el('span', {
+      class: 'label auto-merge', text: 'Auto-merge',
+      title: `Merges with “${mergeLabel(pr.autoMerge.method)}” when the requirements are met. Turned on by ${names([pr.autoMerge.enabledBy])}.`
+    }));
+  }
 
   const lines = (pr.additions || 0) + (pr.deletions || 0);
   const size = el('span', {
@@ -972,7 +1209,7 @@ function row(pr) {
     !grouping.on ? el('span', { class: 'repo-name', text: name }) : null,
     el('span', { class: 'num', text: grouping.on ? `#${pr.number}` : ` #${pr.number}` }),
     document.createTextNode(
-      pr.relation === 'review-requested'
+      !isMine(pr)
         ? ` · opened ${ago(pr.createdAt)} by ${displayName(pr.author)} `
         : ` · opened ${ago(pr.createdAt)} `
     ),
@@ -1015,7 +1252,7 @@ function row(pr) {
       checksLine(pr),
       reviewSummary(pr),
       branchLine(pr),
-      reviewActions(pr)
+      prActions(pr)
     ]),
     side
   ]);
@@ -1154,20 +1391,40 @@ function renderList() {
   closeMenu();
   const on = splitActive();
   applySplit(on);
+  const approvedView = filter === 'approved';
+  const mine = prs.filter(isMine);
+  const others = prs.filter((p) => !isMine(p));
+  const heads = approvedView ? ['Your approved pull requests', 'Approved by you'] : ['Your pull requests', 'Reviews'];
   if (!on) {
+    // Approved splits into your PRs and the ones you approved, even without the split panes.
+    if (approvedView && mine.length && others.length) {
+      fillList($('cards'), mine, []);
+      $('cards').prepend(sectionHead(heads[0], mine.length));
+      const rest = el('ul', {});
+      fillList(rest, others, []);
+      $('cards').append(sectionHead(heads[1], others.length), ...rest.children);
+      return;
+    }
     const none = current.data.prs.length
       ? ['Nothing here', 'No pull requests match this view.']
       : ['No open pull requests', 'Pull requests you open will appear here.'];
     fillList($('cards'), prs, emptyRows(q, ...none));
     return;
   }
-  const mine = prs.filter((p) => p.relation !== 'review-requested');
-  const review = prs.filter((p) => p.relation === 'review-requested');
+  $('pane-mine-title').textContent = heads[0];
+  $('pane-review-title').textContent = heads[1];
   $('pane-mine-count').textContent = String(mine.length);
-  $('pane-review-count').textContent = String(review.length);
-  fillList($('cards'), mine, emptyRows(q, 'Nothing here', 'None of your pull requests are in this view.'));
-  fillList($('review-cards'), review, emptyRows(q, 'Nothing to review',
-    filter === 'all' ? 'Pull requests that ask for your review appear here.' : 'No review requests are in this view.'));
+  $('pane-review-count').textContent = String(others.length);
+  fillList($('cards'), mine, emptyRows(q, 'Nothing here', approvedView ? 'None of your pull requests have an approval yet.' : 'None of your pull requests are in this view.'));
+  fillList($('review-cards'), others, emptyRows(q, approvedView ? 'Nothing approved' : 'Nothing to review',
+    approvedView ? 'Pull requests you approve stay here until they merge or close.'
+      : filter === 'all' ? 'Pull requests that ask for your review, and the ones you reviewed, appear here until they merge or close.'
+        : 'None of them are in this view.'));
+}
+
+/** A heading inside a list, such as "Approved by you". */
+function sectionHead(text, count) {
+  return el('li', { class: 'section-head' }, [el('h2', { text }), el('span', { class: 'count', text: String(count) })]);
 }
 
 // ---------- Split panes ----------
@@ -1255,6 +1512,8 @@ $('splitter').addEventListener('dblclick', () => { setRatio(0.5); saveSplit(); }
 // ---------- Activity ----------
 
 const ACTIVITY = {
+  review_requested: { icon: 'eye', verb: 'asked for your review' },
+  ready_to_merge: { icon: 'merged', verb: 'ready to merge' },
   comment: { icon: 'comment', verb: 'commented' },
   review_comment: { icon: 'comment', verb: 'reviewed' },
   approved: { icon: 'check', verb: 'approved' },
@@ -1447,6 +1706,10 @@ function renderCommentsTab() {
 function renderComments() {
   if (view !== 'comments') return;
   const list = $('cm-list');
+  // A reply being typed keeps its focus and cursor when the list redraws.
+  const typing = document.activeElement?.classList.contains('reply-body') ? document.activeElement : null;
+  const caret = typing ? [typing.id, typing.selectionStart, typing.selectionEnd] : null;
+  const scroll = list.scrollTop;
   list.replaceChildren();
   const prs = threadPrs();
   const all = prs.flatMap((pr) => pr.threads);
@@ -1478,6 +1741,13 @@ function renderComments() {
   if (commentsFocus) {
     list.querySelector(`.cm-pr[data-id="${CSS.escape(commentsFocus)}"]`)?.scrollIntoView({ block: 'start' });
     commentsFocus = null;
+  } else {
+    list.scrollTop = scroll;
+  }
+  const area = caret && document.getElementById(caret[0]);
+  if (area) {
+    area.focus({ preventScroll: true });
+    area.setSelectionRange(caret[1], caret[2]);
   }
 }
 
@@ -1501,12 +1771,66 @@ function threadItem(pr, t) {
         last ? el('span', { class: 'muted', text: last }) : el('span', { class: 'muted', text: 'No replies yet' }),
         el('span', { class: 'spacer' }),
         el('button', { class: 'text-btn', type: 'button', text: 'Open', onclick: () => window.api.openPr(t.url || pr.url, pr.id) }),
+        replyOpen.has(t.id) ? null : el('button', {
+          class: 'inline-action', type: 'button', text: 'Reply', title: 'Reply in this thread on GitHub',
+          onclick: () => { replyOpen.add(t.id); renderComments(); $(`reply-${t.id}`)?.focus(); }
+        }),
         t.viewerCanResolve ? el('button', {
           class: 'inline-action', type: 'button', text: 'Resolve',
           title: 'Mark this thread as resolved on GitHub',
           onclick: (e) => resolveThread(pr, t, e.currentTarget)
         }) : null
-      ])
+      ]),
+      replyOpen.has(t.id) ? replyForm(pr, t) : null
+    ])
+  ]);
+}
+
+// Open reply boxes and their text, kept while the list redraws after each check.
+const replyOpen = new Set();
+const replyDrafts = new Map();
+
+function replyForm(pr, t) {
+  const area = el('textarea', {
+    id: `reply-${t.id}`, class: 'reply-body', rows: '3', 'aria-label': `Reply to ${displayName(t.author)} on ${t.path}`,
+    placeholder: 'Write a reply',
+    oninput: (e) => { replyDrafts.set(t.id, e.target.value); send.disabled = !e.target.value.trim(); },
+    onkeydown: (e) => {
+      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); if (!send.disabled) send.click(); }
+      if (e.key === 'Escape') { e.stopPropagation(); close(); }
+    }
+  });
+  area.value = replyDrafts.get(t.id) || '';
+  const close = () => { replyOpen.delete(t.id); replyDrafts.delete(t.id); renderComments(); };
+  const send = el('button', {
+    class: 'btn primary', type: 'button', text: 'Reply', disabled: area.value.trim() ? null : '',
+    onclick: async () => {
+      send.disabled = true;
+      status.textContent = 'Sending…';
+      const r = await window.api.replyThread(pr.id, t.id, area.value).catch((err) => ({ ok: false, error: String(err) }));
+      if (!r.ok) {
+        status.textContent = r.error;
+        status.className = 'test-result fail';
+        send.disabled = false;
+        return;
+      }
+      t.lastAuthor = String(current.data.viewer || t.lastAuthor);
+      t.lastAt = new Date().toISOString();
+      t.replies += 1;
+      close();
+      renderCommentsTab();
+      toast(`Replied on ${t.path}.`);
+    }
+  });
+  const status = el('span', { class: 'test-result', 'aria-live': 'polite' });
+  return el('div', { class: 'reply-form' }, [
+    area,
+    el('div', { class: 'reply-foot' }, [
+      status,
+      el('span', { class: 'spacer' }),
+      el('small', { class: 'muted', text: 'Ctrl+Enter sends' }),
+      el('button', { class: 'btn', type: 'button', text: 'Cancel', onclick: close }),
+      send
     ])
   ]);
 }
@@ -1932,6 +2256,7 @@ function openSettings() {
   setField('quiet.end', s.quietHours?.end);
   setField('quiet.weekends', s.quietHours?.weekends);
   for (const k of Object.keys(s.notify)) setField(`notify.${k}`, s.notify[k]);
+  setField('popupNotifications', s.popupNotifications !== false);
   setField('startAtLogin', s.startAtLogin);
   setField('closeToTray', s.closeToTray);
   setField('showRankings', s.showRankings);
@@ -1949,7 +2274,7 @@ function openSettings() {
 function readForm() {
   const f = form.elements;
   const notify = {};
-  for (const k of Object.keys(current.settings.notify)) notify[k] = f[`notify.${k}`].checked;
+  for (const k of Object.keys(current.settings.notify)) if (f[`notify.${k}`]) notify[k] = f[`notify.${k}`].checked;
   const features = {};
   for (const k of Object.keys(current.settings.features || {})) if (f[`features.${k}`]) features[k] = f[`features.${k}`].checked;
   return {
@@ -1971,6 +2296,7 @@ function readForm() {
       weekends: f['quiet.weekends'].checked
     },
     notify,
+    popupNotifications: f.popupNotifications.checked,
     startAtLogin: f.startAtLogin.checked,
     closeToTray: f.closeToTray.checked,
     showRankings: f.showRankings.checked
@@ -2122,6 +2448,17 @@ for (const list of document.querySelectorAll('#view-prs .pr-list')) {
     if (id) hoverTimer = setTimeout(() => markRowRead(id), HOVER_READ_MS);
   });
   list.addEventListener('mouseleave', () => { clearTimeout(hoverTimer); hoverId = null; });
+  // Right-click a row for its menu. The menu key opens it at the row's menu button.
+  list.addEventListener('contextmenu', (e) => {
+    const li = e.target.closest('.pr');
+    const pr = li && current?.data?.prs.find((p) => p.id === li.dataset.id);
+    const anchor = li?.querySelector('.row-more');
+    if (!pr || !anchor) return;
+    e.preventDefault();
+    closeMenu();
+    if (!e.clientX && !e.clientY) { placeMenu(anchor, rowMenuItems(pr)); return; }
+    placeMenuAt(e.clientX, e.clientY, anchor, rowMenuItems(pr));
+  });
 }
 $('error-settings').addEventListener('click', openSettings);
 $('clear-activity').addEventListener('click', () => window.api.clearActivity());

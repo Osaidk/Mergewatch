@@ -111,6 +111,58 @@ pub async fn submit_review(engine: Eng<'_>, pr_id: String, event: String, body: 
     Ok(engine.change_pr(&pr_id, PrChange::Review { event, body: body.unwrap_or_default() }).await)
 }
 
+/// Merges one of your PRs. method: MERGE, SQUASH, or REBASE; none picks the one you used last.
+#[tauri::command]
+pub async fn merge_pr(engine: Eng<'_>, pr_id: String, method: Option<String>) -> Result<Value, String> {
+    Ok(engine.change_pr(&pr_id, PrChange::Merge(method)).await)
+}
+
+/// Turns auto-merge on, with a method, or off.
+#[tauri::command]
+pub async fn set_auto_merge(engine: Eng<'_>, pr_id: String, enable: bool, method: Option<String>) -> Result<Value, String> {
+    Ok(engine.change_pr(&pr_id, PrChange::AutoMerge { enable, method }).await)
+}
+
+#[tauri::command]
+pub async fn add_reviewers(engine: Eng<'_>, pr_id: String, reviewers: Vec<String>) -> Result<Value, String> {
+    Ok(engine.change_pr(&pr_id, PrChange::AddReviewers(reviewers)).await)
+}
+
+#[tauri::command]
+pub async fn suggest_reviewers(engine: Eng<'_>, pr_id: String) -> Result<Value, String> {
+    Ok(engine.suggest_reviewers(&pr_id).await)
+}
+
+#[tauri::command]
+pub async fn reply_thread(engine: Eng<'_>, pr_id: String, thread_id: String, body: String) -> Result<Value, String> {
+    Ok(engine.change_pr(&pr_id, PrChange::ReplyThread { thread: thread_id, body }).await)
+}
+
+// ---------- Notification pop-up ----------
+
+/// The cards to show and the theme, for a pop-up window that just loaded.
+#[tauri::command]
+pub fn popup_ready(engine: Eng<'_>) -> Value {
+    json!({ "cards": engine.popups.current(), "theme": engine.lock().settings.theme })
+}
+
+/// Fits the pop-up window to its cards. height is in logical pixels.
+#[tauri::command]
+pub fn popup_resize(app: AppHandle, height: f64) {
+    crate::popup::place(&app, height);
+}
+
+#[tauri::command]
+pub fn popup_dismiss(app: AppHandle, engine: Eng<'_>, id: u64) {
+    engine.popups.dismiss(&app, id);
+}
+
+/// Opens the app from a pop-up card, at the PR it's about.
+#[tauri::command]
+pub fn popup_open(engine: Eng<'_>, pr_id: Option<String>) {
+    engine.open_from_notification(pr_id);
+}
+
 #[tauri::command]
 pub async fn rerun_failed(engine: Eng<'_>, pr_id: String, run_id: i64) -> Result<Value, String> {
     Ok(engine.change_pr(&pr_id, PrChange::Rerun(run_id)).await)

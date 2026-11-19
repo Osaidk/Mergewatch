@@ -40,19 +40,46 @@ show a warning the first time someone opens the app.
   dot. Clicking anywhere on its row marks it as read. So does resting the
   pointer on the row for about a second; passing over it on the way somewhere
   else doesn't count.
-- **Notifications:** Desktop notifications for comments, review comments,
-  change requests, approvals, failed checks, merge conflicts, stale PRs, and
-  merged or closed PRs. Activity from one person on one PR arrives as one
-  notification. Select a notification to open Mergewatch with that PR selected.
+- **Notifications:** Notifications for new review requests, your PRs becoming
+  ready to merge, comments, review comments, change requests, approvals, failed
+  checks, merge conflicts, stale PRs, and merged or closed PRs. Activity from
+  one person on one PR arrives as one notification.
+- **Pop-ups:** Notifications appear as cards in the bottom-right corner of the
+  screen, stay for a few seconds, and slide away. Pointing at them keeps them.
+  Select a card to open Mergewatch with that PR selected. A review request card
+  has **Open on GitHub**. A ready-to-merge card has a merge button, such as
+  **Squash and merge**; select it twice to merge. During presentations and
+  full-screen apps, or with pop-ups turned off in **Settings**, the system's
+  notifications are used instead.
+- **Merge:** Your PRs that GitHub would merge now get a merge button on the
+  row. It opens a short form to pick the merge method, starting with the one
+  you used last in the repository. Mergewatch pins the merge to the commit you
+  saw, so GitHub stops it if someone pushed since the last check.
+- **Auto-merge:** Right-click one of your PRs, or open its **⋯** menu, and
+  select **Turn on auto-merge** to have GitHub merge it after the required
+  reviews and checks pass. The row is labeled **Auto-merge** until it merges or
+  you select **Turn off auto-merge**. The repository must allow auto-merge.
+- **Add reviewers:** The menu's **Add reviewers** suggests people who changed
+  the same files and people who reviewed your other PRs in the repository. You
+  can also type logins, or teams as `org/team`.
+- **Reply to review threads:** In **Comments**, **Reply** opens a box under the
+  thread. **Ctrl+Enter** sends the reply.
+- **Copy:** The menu copies the PR's link, its branch name, or a command that
+  checks out the branch.
+- **PRs you reviewed:** After you comment, request changes, or approve, someone
+  else's PR stays in the list until it merges or closes, labeled with your
+  review. It's **Your turn** when the author replies or pushes after your
+  review, unless you approved. The **Reviewed by you** tab lists them.
 - **Your turn:** PRs where a reviewer commented or requested changes after
   your last comment, review, or commit are marked **Your turn** and have their
   own tab.
 - **Ready to merge:** PRs that are approved, have passing checks or none, and
   have no conflicts are labeled **Ready to merge** and get their own tab. The tab
   appears when at least one PR is ready.
-- **Partial approvals:** A PR with at least one approval appears under
-  **Approved**, labeled **Partially approved** until GitHub considers it fully
-  approved.
+- **Approved:** The **Approved** tab has two parts: your PRs with at least one
+  approval, and other people's PRs you approved. Both stay until they merge or
+  close. Your PR is labeled **Partially approved** until GitHub considers it
+  fully approved.
 - **Stale PRs:** PRs with no activity for a set number of days are labeled and
   have their own tab.
 - **Checks:** Under each title, every check on the latest commit shows as a dot
@@ -79,8 +106,9 @@ show a warning the first time someone opens the app.
   in one notification when quiet hours end.
 - **Group by repository:** Select **Group by repo**, or press **G**, to group
   PRs under collapsible repository headings.
-- **Split panes:** Your PRs appear on top and PRs that need your review appear
-  below, each with its own count and scroll bar. Drag the divider to resize the
+- **Split panes:** Your PRs appear on top and other people's PRs, the ones that
+  ask for your review and the ones you reviewed, appear below under **Reviews**,
+  each with its own count and scroll bar. Drag the divider to resize the
   panes, or double-click it to center it. To show one list instead, select
   **Split** or press **V**. Split needs **Include pull requests that request my
   review** in **Settings**. Tabs, search, and sorting apply to both panes.
@@ -199,7 +227,7 @@ your repositories, no changes to them, and no inbound network access.
 
 Each check is one GraphQL request that costs about 4 points of GitHub's
 5,000-point hourly limit, or about 7 when it includes PRs that request your
-review. Review threads are fetched in a separate request, only for your PRs
+review, plus a little more for the search for PRs you reviewed. Review threads are fetched in a separate request, only for your PRs
 that changed since the last check, for about 1 point. Branch comparisons run
 every 10 minutes, and the merged-PR search and the release tracker every 15
 minutes, about 1 point each. Branch rules come from the REST API, which has its
@@ -256,9 +284,9 @@ Shortcuts work when you're not typing in a field.
 | **J**, **K** | Select the next or previous pull request |
 | **Enter** or **O** | Open the selected pull request on GitHub |
 | **M** | Mark the selected pull request as read |
-| **S** | Open the menu for the selected pull request: snooze, mute, draft, or ask again |
+| **S** | Open the menu for the selected pull request: merge, auto-merge, reviewers, copy, snooze, mute, draft, or ask again. Right-clicking a pull request opens it too. |
 | **G** | Group pull requests by repository |
-| **V** | Split your pull requests and review requests into two panes, or join them |
+| **V** | Split your pull requests and the ones you review into two panes, or join them |
 | **C** | Customize the analytics layout |
 | **,** | Open **Settings** |
 | **?** | Show all shortcuts |
@@ -271,11 +299,11 @@ Shortcuts work when you're not typing in a field.
 | **GitHub host** | `github.com`, or your Enterprise Server host. |
 | **Sign in with** | GitHub CLI, or a personal access token. A token is kept in Windows Credential Manager, the macOS Keychain, or the Linux Secret Service. |
 | **Check every** | How often to check, from 10 to 3,600 seconds. GitHub suggests 60 seconds or more. |
-| **Include pull requests that request my review** | Adds PRs where you or one of your teams is asked to review, with their own **Review requests** tab. On by default. Each check then costs about 7 points instead of 4. |
+| **Include pull requests that request my review** | Adds PRs where you or one of your teams is asked to review, with their own **Review requests** tab, and other people's open PRs you reviewed, with the **Reviewed by you** tab. On by default. Each check then costs more points. See [How it works](#how-it-works). |
 | **Ignore activity from bots** | Skips accounts such as `github-actions` and `dependabot[bot]`. |
 | **Stale after** | Days without activity before a PR is marked stale. The default is 3. Set it to 0 to turn this off. |
 | **Keep merged** | Days merged PRs stay in the side panel's **Merged** list, from 1 to 7. The default is 1. |
-| **Notifications** | Turns each notification type on or off. |
+| **Notifications** | Shows notifications as Mergewatch pop-ups or as the system's notifications, and turns each notification type on or off. Pop-ups are on by default. |
 | **Quiet hours** | Hours, and optionally whole weekends, when notifications are held for one summary. |
 | **Usage** | Read-only. Requests sent in the last hour and the last 24 hours, by purpose, and GitHub's points left this hour. Counts restart when the app restarts. |
 | **Show my rank in each repository** | Shows or hides ranks in **Where you work**. |
@@ -450,7 +478,9 @@ they're set.
   error: the first line of each GraphQL query, then the time, purpose, status,
   and URL. Use it to check what a change costs.
 - **`MW_TEST_NOTIFICATION`:** When set to `1`, sends one notification about the
-  first PR shortly after the app starts.
+  first PR shortly after the app starts, even with `MW_NO_NOTIFY`. When set to
+  `ready`, sends a ready-to-merge notification about your first PR, with a
+  merge button when you could merge it.
 - **`MW_CLICK`:** Clicks the element with this ID 15 seconds after the window
   loads, for example `clear-activity`.
 - **`WEBVIEW2_USER_DATA_FOLDER`:** A WebView2 setting, not the app's. Points the
@@ -462,13 +492,16 @@ they're set.
 - `src/`: The window: `index.html`, `styles.css`, `renderer.js` for the PR
   list and side panel, and `analytics-view.js`. `bridge.js` provides
   `window.api`. `gh-analytics.js` and `analytics-core.js` load and compute
-  analytics.
+  analytics. `popup.html`, `popup.css`, and `popup.js` are the notification
+  pop-up.
 - `src-tauri/src/main.rs`: Startup, plugins, and commands.
 - `src-tauri/src/engine.rs`: Polling, notifications, and changes from the window.
 - `src-tauri/src/github.rs`: GitHub requests and host handling.
 - `src-tauri/src/diff.rs`: Turns new activity into grouped events.
 - `src-tauri/src/status.rs`: Your turn, stale, ready to merge, and ask again.
-- `src-tauri/src/notify.rs`: Notifications, including Windows click handling.
+- `src-tauri/src/notify.rs`: System notifications, including Windows click
+  handling.
+- `src-tauri/src/popup.rs`: The pop-up window: its cards, size, and place.
 - `src-tauri/src/tray.rs` and `window.rs`: The tray, badges, and window.
 - `src-tauri/src/merged.rs`: The Merged list's window and order.
 - `src-tauri/src/settings.rs`, `store.rs`, `usage.rs`, `quiet.rs`: Settings,

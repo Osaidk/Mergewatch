@@ -1373,6 +1373,38 @@ dialog.review-dialog { width: min(520px, calc(100vw - 32px)); }
 .review-body:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 .review-hint { display: block; margin: 8px 0 4px; color: var(--muted); font-size: 12px; }
 
+/* ---------- Merging, reviewers, and replies ---------- */
+
+.label.changes { color: var(--red); background: color-mix(in srgb, var(--red) 11%, var(--panel)); }
+.label.auto-merge { color: var(--purple); background: color-mix(in srgb, var(--purple) 12%, var(--panel)); }
+.section-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 14px 18px 6px;
+  list-style: none;
+}
+.section-head h2 { font-size: 12px; font-weight: 600; color: var(--muted); letter-spacing: 0.01em; }
+.group-note { display: block; margin: -2px 0 6px 26px; color: var(--muted); font-size: 12px; }
+.reviewers-pick { margin-bottom: 10px; }
+#reviewers-input { width: 100%; }
+.reply-form { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }
+.reply-body {
+  display: block;
+  width: 100%;
+  min-height: 72px;
+  resize: vertical;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel);
+  color: var(--text);
+  font: 13px/1.5 var(--font);
+}
+.reply-body:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.reply-foot { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.reply-foot small { white-space: nowrap; }
+
 /* ---------- Theme menu ---------- */
 
 .theme-item { display: flex; align-items: center; gap: 9px; }

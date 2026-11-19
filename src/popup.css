@@ -1,0 +1,170 @@
+/* Notification pop-up. The window is transparent: only the cards show. Colors match the main
+   window's tokens in styles.css. */
+
+:root {
+  color-scheme: light;
+  --panel: #fffcf7;
+  --subtle: #f6f1ea;
+  --hover: #f1ebe2;
+  --border: #e4dccf;
+  --text: #27231f;
+  --muted: #6b645b;
+  --accent: #5a54d4;
+  --accent-soft: #ecebfa;
+  --on-accent: #ffffff;
+  --green: #2c8a56;
+  --on-green: #ffffff;
+  --red: #cf4a3f;
+  --shadow: 0 1px 3px rgb(50 35 15 / 10%), 0 12px 32px -8px rgb(50 35 15 / 30%);
+  --font: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, Inter, system-ui, sans-serif;
+  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --panel: #2a2927;
+    --subtle: #31302d;
+    --hover: #383633;
+    --border: #45423d;
+    --text: #e4dfd6;
+    --muted: #a39c91;
+    --accent: #a29dfa;
+    --accent-soft: #35334e;
+    --on-accent: #17151f;
+    --green: #6cc595;
+    --on-green: #10140f;
+    --red: #ec8174;
+    --shadow: 0 1px 3px rgb(0 0 0 / 30%), 0 14px 36px -8px rgb(0 0 0 / 60%);
+  }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --panel: #2a2927;
+  --subtle: #31302d;
+  --hover: #383633;
+  --border: #45423d;
+  --text: #e4dfd6;
+  --muted: #a39c91;
+  --accent: #a29dfa;
+  --accent-soft: #35334e;
+  --on-accent: #17151f;
+  --green: #6cc595;
+  --on-green: #10140f;
+  --red: #ec8174;
+  --shadow: 0 1px 3px rgb(0 0 0 / 30%), 0 14px 36px -8px rgb(0 0 0 / 60%);
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  font: 13px/1.45 var(--font);
+  color: var(--text);
+  user-select: none;
+}
+
+/* Cards sit at the bottom of the window, so a new card grows the stack upward. */
+body { display: flex; flex-direction: column; justify-content: flex-end; }
+
+.stack { display: flex; flex-direction: column; gap: 10px; padding: 16px; }
+
+.card {
+  position: relative;
+  width: 360px;
+  padding: 12px 14px 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--panel);
+  box-shadow: var(--shadow);
+  cursor: pointer;
+  animation: enter 260ms var(--ease) both;
+}
+.card:hover { background: color-mix(in srgb, var(--hover) 45%, var(--panel)); }
+.card.leaving { animation: leave 200ms ease-in both; pointer-events: none; }
+
+@keyframes enter {
+  from { opacity: 0; transform: translateX(28px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes leave {
+  to { opacity: 0; transform: translateX(28px); }
+}
+
+.head { display: flex; align-items: center; gap: 7px; margin-bottom: 6px; color: var(--muted); font-size: 11.5px; }
+.head img { width: 16px; height: 16px; }
+.head .app { font-weight: 600; }
+.head .when { margin-left: auto; }
+
+.close {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  margin-right: -4px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--muted);
+  font: 16px/1 var(--font);
+  cursor: pointer;
+}
+.close:hover { background: var(--hover); color: var(--text); }
+
+.title { margin: 0; font-weight: 600; font-size: 13.5px; overflow-wrap: anywhere; }
+.body {
+  margin: 2px 0 0;
+  color: var(--muted);
+  white-space: pre-line;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow-wrap: anywhere;
+}
+
+.actions { display: flex; gap: 8px; margin-top: 10px; }
+.btn {
+  flex: 1;
+  min-height: 30px;
+  padding: 5px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--subtle);
+  color: var(--text);
+  font: 600 12.5px/1.2 var(--font);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.btn:hover { background: var(--hover); }
+.btn.primary { border-color: transparent; background: var(--green); color: var(--on-green); }
+.btn.primary:hover { background: color-mix(in srgb, var(--green) 88%, var(--text)); }
+.btn.confirm { background: var(--accent); color: var(--on-accent); }
+.btn:disabled { opacity: 0.6; cursor: default; }
+.btn:focus-visible, .close:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+.note { margin: 8px 0 0; font-size: 12px; color: var(--muted); }
+.note.error { color: var(--red); }
+
+/* Kinds get a colored edge, so a glance tells review requests and merges apart. */
+.card::before {
+  content: "";
+  position: absolute;
+  left: -1px;
+  top: 12px;
+  bottom: 12px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--accent);
+}
+.card.ready_to_merge::before { background: var(--green); }
+.card.ci_failed::before, .card.conflict::before, .card.changes_requested::before { background: var(--red); }
+
+@media (prefers-reduced-motion: reduce) {
+  .card, .card.leaving { animation-duration: 1ms; }
+}

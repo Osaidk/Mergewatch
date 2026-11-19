@@ -5,6 +5,7 @@ use crate::diff::{self, ACTIVITY_WINDOW_MS};
 use crate::github::{self, BehindQuery, GhError};
 use crate::model::{BranchRules, Event, MergedPr, Pr};
 use crate::notify::Notifier;
+use crate::popup::{self, Card, Popups};
 use crate::settings::{self, Settings};
 use crate::store::{self, PersistState, Snooze};
 use crate::time::{iso_from_ms, ms, now_iso, now_ms};
@@ -81,8 +82,19 @@ pub struct Engine {
     /// Open the quick switcher once a window opened by the shortcut finishes loading.
     pending_switcher: Mutex<bool>,
     pub notifier: Notifier,
+    pub popups: Popups,
     /// Test runs set MW_NO_NOTIFY=1, so they never notify.
     silent: bool,
+}
+
+/// The merge method to use on a PR: the one asked for, or the one you used last in the
+/// repository, or the first one it allows. None when the asked method isn't allowed.
+pub fn pick_merge_method(pr: &Pr, wanted: Option<&str>) -> Option<String> {
+    let allowed = |m: &str| pr.merge_methods.iter().any(|x| x == m);
+    match wanted {
+        Some(m) => allowed(m).then(|| m.to_string()),
+        None => pr.default_merge_method.clone().filter(|m| allowed(m)).or_else(|| pr.merge_methods.first().cloned()),
+    }
 }
 
 /// Regroups the activity list, refreshes each entry's text, and caps its length.
@@ -150,6 +162,7 @@ impl Engine {
             pending_focus: Mutex::new(None),
             pending_switcher: Mutex::new(false),
             notifier: Notifier::default(),
+            popups: Popups::default(),
             silent: std::env::var("MW_NO_NOTIFY").is_ok_and(|v| v == "1"),
         })
     }
@@ -646,12 +659,42 @@ impl Engine {
         if wanted.len() > GROUP_NOTIFICATIONS_OVER {
             let prs: HashSet<&str> = wanted.iter().map(|e| e.pr_id.as_str()).collect();
             let body: Vec<String> = wanted.iter().take(3).map(|e| diff::describe(e, &people).0).collect();
-            self.notifier.show(&self.app, &format!("{} updates on {} PR(s)", wanted.len(), prs.len()), &body.join("\n"), only_pr(&wanted));
+            let title = format!("{} on {}", plural(wanted.len(), "update"), plural(prs.len(), "PR"));
+            self.show("summary", &title, &body.join("\n"), only_pr(&wanted));
             return;
         }
         for e in &wanted {
             let (title, body) = diff::describe(e, &people);
-            self.notifier.show(&self.app, &title, &body, Some(e.pr_id.clone()));
+            self.show(&e.kind, &title, &body, Some(e.pr_id.clone()));
+        }
+    }
+
+    /// Shows one notification: a pop-up card, or a system notification when pop-ups are off or
+    /// the system is busy, such as during a presentation.
+    fn show(&self, kind: &str, title: &str, body: &str, pr_id: Option<String>) {
+        let (use_popup, card) = {
+            let i = self.lock();
+            let pr = pr_id.as_ref().and_then(|id| i.data.prs.iter().find(|p| &p.id == id));
+            // A PR that just turned ready gets a merge button, when it's yours to merge.
+            let merge_label = pr
+                .filter(|p| kind == "ready_to_merge" && p.relation == "author" && p.viewer_can_update && !p.is_draft)
+                .and_then(|p| pick_merge_method(p, None))
+                .map(|m| popup::merge_label(&m).to_string());
+            let card = Card {
+                kind: kind.to_string(),
+                title: title.to_string(),
+                body: body.to_string(),
+                pr_id: pr_id.clone(),
+                url: pr.map(|p| p.url.clone()),
+                merge_label,
+                ..Default::default()
+            };
+            (i.settings.popup_notifications, card)
+        };
+        if use_popup && popup::system_allows_popups() {
+            self.popups.push(&self.app, card);
+        } else {
+            self.notifier.show(&self.app, title, body, pr_id);
         }
     }
 
@@ -672,15 +715,23 @@ impl Engine {
         let prs: HashSet<&str> = queue.iter().map(|e| e.pr_id.as_str()).collect();
         let title = format!("While you were away: {} on {}", plural(queue.len(), "update"), plural(prs.len(), "PR"));
         let body: Vec<String> = queue.iter().rev().take(3).map(|e| diff::describe(e, &people).0).collect();
-        self.notifier.show(&self.app, &title, &body.join("\n"), only_pr(&queue));
+        self.show("summary", &title, &body.join("\n"), only_pr(&queue));
     }
 
-    /// MW_TEST_NOTIFICATION=1 sends one notification about the first PR, to test how the
-    /// system names it and what a click does.
-    pub fn send_test_notification(&self) {
-        let pr = self.lock().data.prs.first().cloned();
-        if let Some(pr) = pr {
-            self.notifier.show(&self.app, "Test notification from Mergewatch", &format!("Select this to open {} #{} in Mergewatch.", pr.repo, pr.number), Some(pr.id));
+    /// MW_TEST_NOTIFICATION=1 sends one notification about the first PR, to test how it looks and
+    /// what a click does. MW_TEST_NOTIFICATION=ready sends a "ready to merge" one about your first
+    /// PR, with a merge button when you could merge it.
+    pub fn send_test_notification(&self, ready: bool) {
+        let pr = {
+            let i = self.lock();
+            let mut list = i.data.prs.iter();
+            if ready { list.find(|p| p.relation == "author").cloned() } else { list.next().cloned() }
+        };
+        let Some(pr) = pr else { return };
+        if ready {
+            self.show("ready_to_merge", &format!("Ready to merge: {}#{}", pr.repo, pr.number), &pr.title, Some(pr.id));
+        } else {
+            self.show("test", "Test notification from Mergewatch", &format!("Select this to open {} #{} in Mergewatch.", pr.repo, pr.number), Some(pr.id));
         }
     }
 
@@ -702,8 +753,9 @@ impl Engine {
     // ---------- Changes from the window ----------
 
     pub fn mark_read(&self, pr_id: &str) {
-        // A PR you've seen needs no notifications waiting in the notification center.
+        // A PR you've seen needs no notifications waiting in the notification center or on screen.
         self.notifier.dismiss(pr_id);
+        self.popups.remove_pr(&self.app, pr_id);
         let changed = {
             let mut i = self.lock();
             let changed = i.state.unread.remove(pr_id).is_some();
@@ -742,6 +794,7 @@ impl Engine {
 
     pub fn clear_activity(&self) {
         self.notifier.clear_all();
+        self.popups.clear(&self.app);
         {
             let mut i = self.lock();
             i.state.activity.clear();
@@ -844,14 +897,28 @@ impl Engine {
         }
     }
 
+    /// People GitHub suggests as reviewers for a PR, for the Add reviewers dialog.
+    pub async fn suggest_reviewers(&self, pr_id: &str) -> Value {
+        let s = self.lock().settings.clone();
+        let host = github::normalize_host(&s.host);
+        let result = match self.token(&s).await {
+            Ok(token) => github::suggested_reviewers(&host, &token, pr_id).await,
+            Err(e) => Err(e),
+        };
+        match result {
+            Ok(list) => json!({ "ok": true, "people": list.into_iter().map(|(login, name)| json!({ "login": login, "name": name })).collect::<Vec<_>>() }),
+            Err(e) => json!({ "ok": false, "error": e.message }),
+        }
+    }
+
     /// Runs one change on a PR in the current list on GitHub, then checks again.
     pub async fn change_pr(&self, pr_id: &str, action: PrChange) -> Value {
-        let (pr, s) = {
+        let (pr, s, viewer) = {
             let mut i = self.lock();
             let Some(pr) = i.data.prs.iter().find(|p| p.id == pr_id).cloned() else {
                 return json!({ "ok": false, "error": "That pull request is no longer in the list." });
             };
-            let own_only = !matches!(action, PrChange::Rerun(_) | PrChange::ResolveThread(_) | PrChange::Review { .. });
+            let own_only = !matches!(action, PrChange::Rerun(_) | PrChange::ResolveThread(_) | PrChange::Review { .. } | PrChange::ReplyThread { .. });
             if own_only && (pr.relation != "author" || !pr.viewer_can_update) {
                 return json!({ "ok": false, "error": "You can change only your own pull requests." });
             }
@@ -869,6 +936,11 @@ impl Engine {
                 }
                 PrChange::Rerun(run) => pr.failed_checks.iter().any(|c| c.run_id == Some(*run)),
                 PrChange::ResolveThread(id) => pr.threads.iter().any(|t| &t.id == id && t.viewer_can_resolve),
+                PrChange::ReplyThread { thread, body } => pr.threads.iter().any(|t| &t.id == thread) && !body.trim().is_empty() && body.len() <= 65_536,
+                PrChange::Merge(method) => !pr.is_draft && pick_merge_method(&pr, method.as_deref()).is_some(),
+                PrChange::AutoMerge { enable: true, method } => pr.auto_merge_allowed && pick_merge_method(&pr, method.as_deref()).is_some(),
+                PrChange::AutoMerge { enable: false, .. } => pr.auto_merge.is_some(),
+                PrChange::AddReviewers(names) => github::reviewer_lists(names).is_some(),
                 PrChange::Retarget(base) => !base.is_empty() && base.len() <= 200 && !base.contains("..") && base.chars().all(|c| c.is_ascii_alphanumeric() || "-_./".contains(c)),
                 _ => true,
             };
@@ -879,7 +951,7 @@ impl Engine {
                 return json!({ "ok": false, "error": "Another change is still in progress." });
             }
             i.changing = true;
-            (pr, i.settings.clone())
+            (pr, i.settings.clone(), viewer)
         };
         let host = github::normalize_host(&s.host);
         let result = async {
@@ -929,6 +1001,36 @@ impl Engine {
                     github::submit_review(&host, &token, &pr.id, &event, &body, pr.head_oid.as_deref()).await?;
                     Ok(json!({ "event": event }))
                 }
+                PrChange::ReplyThread { thread, body } => {
+                    github::reply_thread(&host, &token, &thread, &body).await?;
+                    // Show the reply right away; the next check confirms.
+                    {
+                        let mut i = self.lock();
+                        i.threads.remove(&pr.id);
+                        if let Some(t) = i.data.prs.iter_mut().find(|p| p.id == pr.id).and_then(|p| p.threads.iter_mut().find(|t| t.id == thread)) {
+                            t.last_author = viewer.clone();
+                            t.last_at = now_iso();
+                            t.replies += 1;
+                        }
+                    }
+                    Ok(json!({}))
+                }
+                PrChange::Merge(method) => {
+                    let method = pick_merge_method(&pr, method.as_deref()).unwrap_or_default();
+                    github::merge_pr(&host, &token, &pr.id, &method, pr.head_oid.as_deref()).await?;
+                    self.popups.remove_pr(&self.app, &pr.id);
+                    Ok(json!({ "method": method }))
+                }
+                PrChange::AutoMerge { enable, method } => {
+                    let method = pick_merge_method(&pr, method.as_deref()).unwrap_or_default();
+                    github::set_auto_merge(&host, &token, &pr.id, enable.then_some(method.as_str())).await?;
+                    Ok(json!({ "enabled": enable, "method": method }))
+                }
+                PrChange::AddReviewers(names) => {
+                    let (users, teams) = github::reviewer_lists(&names).unwrap_or_default();
+                    github::add_reviewers(&host, &token, &pr.repo, pr.number, &users, &teams).await?;
+                    Ok(json!({ "reviewers": names }))
+                }
             }
         }
         .await;
@@ -961,4 +1063,26 @@ pub enum PrChange {
     Rerun(i64),
     /// event: APPROVE, REQUEST_CHANGES, or COMMENT.
     Review { event: String, body: String },
+    ReplyThread { thread: String, body: String },
+    /// The method: MERGE, SQUASH, or REBASE. None picks one, as pick_merge_method does.
+    Merge(Option<String>),
+    AutoMerge { enable: bool, method: Option<String> },
+    /// Logins, and teams as "org/team".
+    AddReviewers(Vec<String>),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn merge_method_prefers_the_asked_then_your_last_then_the_first() {
+        let pr = Pr { merge_methods: vec!["MERGE".into(), "SQUASH".into()], default_merge_method: Some("SQUASH".into()), ..Default::default() };
+        assert_eq!(pick_merge_method(&pr, None).as_deref(), Some("SQUASH"));
+        assert_eq!(pick_merge_method(&pr, Some("MERGE")).as_deref(), Some("MERGE"));
+        assert_eq!(pick_merge_method(&pr, Some("REBASE")), None);
+        let stale = Pr { default_merge_method: Some("REBASE".into()), ..pr };
+        assert_eq!(pick_merge_method(&stale, None).as_deref(), Some("MERGE"));
+        assert_eq!(pick_merge_method(&Pr::default(), None), None);
+    }
 }

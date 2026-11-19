@@ -8,7 +8,7 @@ use tauri::{AppHandle, Manager, Theme, WebviewUrl, WebviewWindowBuilder};
 
 pub const MAIN: &str = "main";
 
-const WEBVIEW2_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-component-update";
+pub const WEBVIEW2_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-component-update";
 
 /// The title bar theme for a theme setting. None follows the system.
 pub fn native_theme(theme: &str) -> Option<Theme> {
@@ -19,11 +19,20 @@ pub fn native_theme(theme: &str) -> Option<Theme> {
     }
 }
 
+/// Brings the window to the front. Windows lets an app take the focus only right after you used
+/// it, and selecting a pop-up card doesn't count, so the window is raised above the others
+/// first: then it's in front even when the system keeps the focus where it was.
+fn bring_to_front(w: &tauri::WebviewWindow) {
+    let _ = w.show();
+    let _ = w.set_always_on_top(true);
+    let _ = w.set_always_on_top(false);
+    let _ = w.set_focus();
+}
+
 pub fn show_window(app: &AppHandle) {
     if let Some(w) = app.get_webview_window(MAIN) {
         let _ = w.unminimize();
-        let _ = w.show();
-        let _ = w.set_focus();
+        bring_to_front(&w);
         return;
     }
     // Creating a window waits on the main thread, so it happens off the caller's thread.
@@ -46,8 +55,7 @@ pub fn show_window(app: &AppHandle) {
             .visible(false)
             .on_page_load(|w, payload| {
                 if payload.event() == PageLoadEvent::Finished {
-                    let _ = w.show();
-                    let _ = w.set_focus();
+                    bring_to_front(&w);
                     if let Some(engine) = w.try_state::<Arc<Engine>>() {
                         engine.on_window_ready();
                     }

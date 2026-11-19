@@ -18,9 +18,11 @@ pub fn is_bot(login: &str) -> bool {
 }
 
 /// The most important kind decides a grouped event's type, icon, and link.
-pub const PRIORITY: [&str; 9] = [
+pub const PRIORITY: [&str; 11] = [
+    "review_requested",
     "changes_requested",
     "approved",
+    "ready_to_merge",
     "review_comment",
     "comment",
     "ci_failed",
@@ -64,7 +66,17 @@ pub fn snapshot_of(pr: &Pr, old: Option<&Snapshot>) -> Snapshot {
         ci_state: pr.ci_state.clone(),
         conflict,
         stale: pr.stale,
+        relation: Some(pr.relation.clone()),
+        ready: Some(pr.ready_to_merge),
     }
+}
+
+/// "Alice asked for your review": who asked you, or the author when GitHub doesn't say.
+fn review_request(pr: &Pr, viewer: &str, ignore_bots: bool) -> Event {
+    let asked = pr.requested_by.iter().find(|(who, _)| who.eq_ignore_ascii_case(viewer));
+    let actor = asked.map(|(_, by)| by.as_str()).filter(|by| !by.eq_ignore_ascii_case(viewer) && !(ignore_bots && is_bot(by))).unwrap_or(pr.author.as_str());
+    let at = asked.and_then(|(who, _)| pr.requested_at.get(who)).cloned().unwrap_or_else(now_iso);
+    make_event(pr, "review_requested", Some(actor), None, &at, 1, None)
 }
 
 fn make_event(pr: &Pr, kind: &str, actor: Option<&str>, url: Option<&str>, at: &str, count: i64, id: Option<&str>) -> Event {
@@ -109,10 +121,22 @@ pub fn compute_events(prev: Option<&BTreeMap<String, Snapshot>>, prs: &[Pr], vie
     for pr in prs {
         let old = prev.and_then(|p| p.get(&pr.id));
         let snap = snapshot_of(pr, old);
+        let requested = pr.relation == "review-requested";
         let Some(old) = old else {
+            // A PR new to the list has no history yet, except a new request for your review.
+            if prev.is_some() && requested {
+                events.push(review_request(pr, viewer, ignore_bots));
+            }
             snapshot.insert(pr.id.clone(), snap);
             continue;
         };
+        // Asked again after you reviewed.
+        if requested && old.relation.as_deref().is_some_and(|r| r != "review-requested") {
+            events.push(review_request(pr, viewer, ignore_bots));
+        }
+        if pr.ready_to_merge && old.ready == Some(false) {
+            events.push(make_event(pr, "ready_to_merge", None, None, &now_iso(), 1, None));
+        }
         // Checks failed on a commit they hadn't already failed on.
         if is_failed(pr.ci_state.as_deref())
             && !(is_failed(old.ci_state.as_deref()) && old.head_oid == pr.head_oid)
@@ -320,6 +344,8 @@ pub fn compact_activity(list: &[Event], window_ms: i64) -> Vec<Event> {
 /// The notification setting for an event kind.
 pub fn notify_key(kind: &str) -> &'static str {
     match kind {
+        "review_requested" => "reviewRequests",
+        "ready_to_merge" => "readyToMerge",
         "comment" => "comments",
         "review_comment" => "reviewComments",
         "approved" => "approved",
@@ -355,8 +381,10 @@ pub fn phrase(e: &Event) -> String {
     let c = e.counts_or_default();
     let n = |k: &str| c.get(k).copied().unwrap_or(0);
     let mut parts = Vec::new();
+    if n("review_requested") > 0 { parts.push("asked for your review".to_string()); }
     if n("changes_requested") > 0 { parts.push("requested changes".to_string()); }
     if n("approved") > 0 { parts.push("approved".to_string()); }
+    if n("ready_to_merge") > 0 { parts.push("ready to merge".to_string()); }
     match n("review_comment") {
         0 => {}
         1 => parts.push("left a review comment".to_string()),
@@ -483,6 +511,46 @@ mod tests {
         other.id = "PR2".into();
         other.comments = vec![comment("c9", "bob")];
         assert!(compute_events(Some(&prev), &[p, other], "me", true).events.is_empty());
+    }
+
+    #[test]
+    fn new_review_requests_notify_once() {
+        let prev = seed(&pr());
+        let mut asked = pr();
+        asked.id = "PR2".into();
+        asked.relation = "review-requested".into();
+        asked.author = "amy".into();
+        asked.requested_by = BTreeMap::from([("Me".to_string(), "bc".to_string())]);
+        asked.requested_at = BTreeMap::from([("Me".to_string(), "2026-11-17T12:00:00Z".to_string())]);
+        let r = compute_events(Some(&prev), &[pr(), asked.clone()], "me", true);
+        assert_eq!(r.events.len(), 1);
+        assert_eq!((r.events[0].kind.as_str(), r.events[0].actor.as_deref(), r.events[0].at.as_str()), ("review_requested", Some("bc"), "2026-11-17T12:00:00Z"));
+        assert_eq!(describe(&r.events[0], &BTreeMap::new()).0, "bc asked for your review: o/r#7");
+        // Already notified: nothing on the next check. The first check after a start is silent too.
+        assert!(compute_events(Some(&r.snapshot), std::slice::from_ref(&asked), "me", true).events.is_empty());
+        assert!(compute_events(None, std::slice::from_ref(&asked), "me", true).events.is_empty());
+        // Without who asked, the author asked. Asked again after you reviewed: notified again.
+        let mut reviewed = asked.clone();
+        reviewed.relation = "reviewed".into();
+        reviewed.requested_by.clear();
+        let after_review = compute_events(None, std::slice::from_ref(&reviewed), "me", true).snapshot;
+        let again = Pr { relation: "review-requested".into(), ..reviewed };
+        let r = compute_events(Some(&after_review), &[again], "me", true);
+        assert_eq!((r.events.len(), r.events[0].actor.as_deref()), (1, Some("amy")));
+    }
+
+    #[test]
+    fn ready_to_merge_notifies_when_it_turns_ready() {
+        let prev = seed(&pr());
+        let ready = Pr { ready_to_merge: true, ..pr() };
+        let r = compute_events(Some(&prev), std::slice::from_ref(&ready), "me", true);
+        assert_eq!(r.events.iter().map(|e| e.kind.as_str()).collect::<Vec<_>>(), vec!["ready_to_merge"]);
+        assert_eq!(describe(&r.events[0], &BTreeMap::new()).0, "Ready to merge: o/r#7");
+        assert!(compute_events(Some(&r.snapshot), std::slice::from_ref(&ready), "me", true).events.is_empty());
+        // Snapshots from before the ready flag existed don't notify about PRs that were ready already.
+        let mut old = prev.clone();
+        old.get_mut("PR1").unwrap().ready = None;
+        assert!(compute_events(Some(&old), &[ready], "me", true).events.is_empty());
     }
 
     #[test]

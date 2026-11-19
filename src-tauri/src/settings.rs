@@ -14,6 +14,8 @@ const KEYRING_USER: &str = "github-token";
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Notify {
+    pub review_requests: bool,
+    pub ready_to_merge: bool,
     pub comments: bool,
     pub review_comments: bool,
     pub approved: bool,
@@ -27,6 +29,8 @@ pub struct Notify {
 impl Default for Notify {
     fn default() -> Self {
         Notify {
+            review_requests: true,
+            ready_to_merge: true,
             comments: true,
             review_comments: true,
             approved: true,
@@ -43,6 +47,8 @@ impl Notify {
     /// Whether a notification setting, by its camelCase name, is on.
     pub fn wants(&self, key: &str) -> bool {
         match key {
+            "reviewRequests" => self.review_requests,
+            "readyToMerge" => self.ready_to_merge,
             "comments" => self.comments,
             "reviewComments" => self.review_comments,
             "approved" => self.approved,
@@ -142,6 +148,9 @@ pub struct Settings {
     pub include_review_requests: bool,
     pub ignore_bots: bool,
     pub notify: Notify,
+    /// Show notifications as Mergewatch's own pop-ups in the corner of the screen. Off uses the
+    /// system's notifications.
+    pub popup_notifications: bool,
     pub stale_days: i64,
     /// How long merged PRs stay in the Merged list, from 1 to 7 days.
     pub merged_days: i64,
@@ -169,6 +178,7 @@ impl Default for Settings {
             include_review_requests: true,
             ignore_bots: true,
             notify: Notify::default(),
+            popup_notifications: true,
             stale_days: 3,
             merged_days: 1,
             quiet_hours: QuietHours::default(),
@@ -321,6 +331,7 @@ pub fn apply_form(current: &Settings, input: &Value) -> (Settings, Option<String
         include_review_requests: bool_or(&input["includeReviewRequests"], current.include_review_requests),
         ignore_bots: bool_or(&input["ignoreBots"], current.ignore_bots),
         notify,
+        popup_notifications: bool_or(&input["popupNotifications"], current.popup_notifications),
         stale_days: stale.clamp(0, 60),
         merged_days: merged_days.clamp(1, 7),
         quiet_hours: quiet,
@@ -404,6 +415,11 @@ mod tests {
         assert_eq!(s.quiet_hours.start, "18:00");
         assert_eq!(s.quiet_hours.end, "07:30");
         assert!(!s.notify.approved && s.notify.comments);
+        assert!(s.notify.review_requests && s.notify.ready_to_merge && s.popup_notifications);
+        // Settings saved before these switches existed turn them on.
+        let old: Settings = serde_json::from_value(json!({ "notify": { "comments": false } })).unwrap();
+        assert!(old.notify.review_requests && !old.notify.comments && old.popup_notifications);
+        assert!(!apply_form(&s, &json!({ "popupNotifications": false })).0.popup_notifications);
         assert_eq!(token.as_deref(), Some("abc"));
         assert_eq!(apply_form(&s, &json!({ "clearToken": true })).1.as_deref(), Some(""));
     }

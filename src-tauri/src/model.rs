@@ -86,6 +86,15 @@ pub struct Check {
     pub url: Option<String>,
 }
 
+/// Auto-merge that's turned on for a PR: how it merges and who turned it on.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AutoMerge {
+    /// MERGE, SQUASH, or REBASE.
+    pub method: String,
+    pub enabled_by: String,
+}
+
 /// A reviewer to ask again after a push: login and GraphQL node ID.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
@@ -143,14 +152,28 @@ pub struct Pr {
     pub requested_reviewers: Vec<String>,
     /// When each reviewer or team was last asked, keyed by login or team name.
     pub requested_at: BTreeMap<String, String>,
+    /// Who last asked each reviewer or team, keyed by login or team name.
+    pub requested_by: BTreeMap<String, String>,
+    /// Merge methods the repository allows, in GitHub's order: MERGE, SQUASH, REBASE.
+    pub merge_methods: Vec<String>,
+    /// The method you used last in this repository, when GitHub knows it.
+    pub default_merge_method: Option<String>,
+    pub auto_merge_allowed: bool,
+    pub auto_merge: Option<AutoMerge>,
+    pub viewer_can_enable_auto_merge: bool,
+    pub viewer_can_disable_auto_merge: bool,
     pub failed_checks: Vec<FailedCheck>,
     /// Login to GraphQL node ID, for asking reviewers again.
     pub user_ids: BTreeMap<String, String>,
     pub viewer_can_update: bool,
     /// Login to profile name.
     pub people: BTreeMap<String, String>,
-    /// "author" or "review-requested".
+    /// "author", "review-requested", or "reviewed" (someone else's PR you reviewed, until it
+    /// merges or closes).
     pub relation: String,
+    /// On someone else's PR: your latest review. APPROVED or CHANGES_REQUESTED, or COMMENTED
+    /// when you only commented. Added by status::annotate.
+    pub viewer_review: Option<String>,
     // Added by status::annotate.
     pub your_turn: bool,
     pub your_turn_since: Option<String>,
@@ -236,4 +259,8 @@ pub struct Snapshot {
     pub ci_state: Option<String>,
     pub conflict: bool,
     pub stale: bool,
+    /// None in snapshots saved before these fields existed, so an upgrade doesn't notify about
+    /// every PR at once.
+    pub relation: Option<String>,
+    pub ready: Option<bool>,
 }

@@ -237,6 +237,45 @@
     </form>
   </dialog>
 
+  <dialog id="merge-dialog" class="review-dialog" aria-labelledby="merge-title">
+    <form method="dialog" id="merge-form">
+      <div class="dialog-head">
+        <h2 id="merge-title">Merge pull request</h2>
+        <p class="review-pr" id="merge-pr"></p>
+      </div>
+      <div class="dialog-body">
+        <span class="segmented review-kind" role="radiogroup" aria-label="Merge method" id="merge-methods"></span>
+        <small class="review-hint" id="merge-hint"></small>
+      </div>
+      <div class="dialog-foot">
+        <span id="merge-status" class="test-result" aria-live="polite"></span>
+        <span class="spacer"></span>
+        <button class="btn" value="close">Cancel</button>
+        <button id="merge-submit" type="submit" class="btn primary">Merge</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="reviewers-dialog" class="review-dialog" aria-labelledby="reviewers-title">
+    <form method="dialog" id="reviewers-form">
+      <div class="dialog-head">
+        <h2 id="reviewers-title">Add reviewers</h2>
+        <p class="review-pr" id="reviewers-pr"></p>
+      </div>
+      <div class="dialog-body">
+        <span class="pick reviewers-pick" id="reviewers-pick" aria-label="Suggested reviewers"></span>
+        <input id="reviewers-input" type="text" autocomplete="off" spellcheck="false" aria-label="Other reviewers" placeholder="Other logins or org/team, separated by commas">
+        <small class="review-hint">Suggestions come from people who changed the same files, and from reviewers of your other pull requests here. Reviewers already asked stay asked.</small>
+      </div>
+      <div class="dialog-foot">
+        <span id="reviewers-status" class="test-result" aria-live="polite"></span>
+        <span class="spacer"></span>
+        <button class="btn" value="close">Cancel</button>
+        <button id="reviewers-submit" type="submit" class="btn primary">Ask to review</button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="view-dialog" aria-labelledby="view-title">
     <form id="view-form" method="dialog">
       <div class="dialog-head"><h2 id="view-title">New view</h2></div>
@@ -288,9 +327,9 @@
           <dt><kbd>J</kbd> <kbd>K</kbd></dt><dd>Next or previous pull request</dd>
           <dt><kbd>Enter</kbd> or <kbd>O</kbd></dt><dd>Open the selected pull request on GitHub</dd>
           <dt><kbd>M</kbd></dt><dd>Mark the selected pull request as read</dd>
-          <dt><kbd>S</kbd></dt><dd>Open the menu for the selected pull request</dd>
+          <dt><kbd>S</kbd></dt><dd>Open the menu for the selected pull request. Right-clicking a pull request opens it too.</dd>
           <dt><kbd>G</kbd></dt><dd>Group pull requests by repository</dd>
-          <dt><kbd>V</kbd></dt><dd>Split your pull requests and review requests into two panes</dd>
+          <dt><kbd>V</kbd></dt><dd>Split your pull requests and the ones you review into two panes</dd>
           <dt><kbd>C</kbd></dt><dd>Customize the analytics layout</dd>
           <dt><kbd>,</kbd></dt><dd>Settings</dd>
           <dt><kbd>?</kbd></dt><dd>Show these shortcuts</dd>
@@ -321,12 +360,12 @@
            divider, or focus it and use the arrow keys, to resize. -->
       <div class="list-split" id="list-split">
         <div class="list-pane" id="pane-mine">
-          <div class="pane-head" hidden><h2>Your pull requests</h2><span class="count" id="pane-mine-count"></span></div>
+          <div class="pane-head" hidden><h2 id="pane-mine-title">Your pull requests</h2><span class="count" id="pane-mine-count"></span></div>
           <ul class="pr-list" id="cards"></ul>
         </div>
         <div class="splitter" id="splitter" role="separator" aria-orientation="horizontal" aria-label="Resize the panes" aria-controls="pane-mine pane-review" tabindex="0" hidden></div>
         <div class="list-pane" id="pane-review" hidden>
-          <div class="pane-head"><h2>Needs your review</h2><span class="count" id="pane-review-count"></span></div>
+          <div class="pane-head"><h2 id="pane-review-title">Reviews</h2><span class="count" id="pane-review-count"></span></div>
           <ul class="pr-list" id="review-cards"></ul>
         </div>
       </div>
@@ -443,6 +482,10 @@
 
         <section class="group">
           <h3>Notifications</h3>
+          <label class="check"><input type="checkbox" name="popupNotifications"> Show them as Mergewatch pop-ups in the corner of the screen</label>
+          <small class="group-note">Pop-ups stay for a few seconds and have buttons, such as Merge. During presentations and full-screen apps, the system's notifications are used instead.</small>
+          <label class="check"><input type="checkbox" name="notify.reviewRequests"> New review requests</label>
+          <label class="check"><input type="checkbox" name="notify.readyToMerge"> Your pull requests becoming ready to merge</label>
           <label class="check"><input type="checkbox" name="notify.comments"> Comments</label>
           <label class="check"><input type="checkbox" name="notify.reviewComments"> Review comments</label>
           <label class="check"><input type="checkbox" name="notify.changesRequested"> Changes requested</label>

@@ -12,6 +12,7 @@ mod github;
 mod merged;
 mod model;
 mod notify;
+mod popup;
 mod quiet;
 mod settings;
 mod shortcut;
@@ -76,6 +77,15 @@ fn main() {
             commands::resolve_thread,
             commands::rerun_failed,
             commands::submit_review,
+            commands::merge_pr,
+            commands::set_auto_merge,
+            commands::add_reviewers,
+            commands::suggest_reviewers,
+            commands::reply_thread,
+            commands::popup_ready,
+            commands::popup_resize,
+            commands::popup_dismiss,
+            commands::popup_open,
             commands::set_theme,
             commands::hide_window,
         ])
@@ -97,13 +107,13 @@ fn main() {
             if !std::env::args().any(|a| a == "--hidden") {
                 window::show_window(app.handle());
             }
-            let test_notification = std::env::var("MW_TEST_NOTIFICATION").is_ok_and(|v| v == "1");
+            let test_notification = std::env::var("MW_TEST_NOTIFICATION").ok().filter(|v| v == "1" || v == "ready");
             tauri::async_runtime::spawn(async move {
                 let poller = engine.clone();
                 tauri::async_runtime::spawn(poller.run());
-                if test_notification {
+                if let Some(kind) = test_notification {
                     tokio::time::sleep(std::time::Duration::from_secs(8)).await;
-                    engine.send_test_notification();
+                    engine.send_test_notification(kind == "ready");
                 }
             });
             Ok(())

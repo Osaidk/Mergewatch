@@ -1,7 +1,7 @@
 //! GitHub API access for github.com and GitHub Enterprise Server. The PR list uses one GraphQL
 //! request per check. Every request that reaches GitHub is counted by purpose.
 
-use crate::model::{BranchRules, Check, Comment, FailedCheck, MergedPr, Pr, Review, Thread};
+use crate::model::{AutoMerge, BranchRules, Check, Comment, FailedCheck, MergedPr, Pr, Review, Thread};
 use crate::usage;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -222,14 +222,16 @@ fn pr_fields() -> String {
   ... on PullRequest {{
     id number title url isDraft state createdAt updatedAt reviewDecision mergeable mergeStateStatus viewerCanUpdate
     additions deletions changedFiles headRefName baseRefName isCrossRepository
-    repository {{ nameWithOwner }}
+    viewerCanEnableAutoMerge viewerCanDisableAutoMerge
+    autoMergeRequest {{ mergeMethod enabledBy {{ login }} }}
+    repository {{ nameWithOwner mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed viewerDefaultMergeMethod autoMergeAllowed }}
     author {{ {USER} }}
     labels(first: 10) {{ nodes {{ name }} }}
     comments(last: 30) {{ totalCount nodes {{ id createdAt url author {{ {USER} }} }} }}
     reviews(last: 30) {{ totalCount nodes {{ id state submittedAt url author {{ {USER} }} comments {{ totalCount }} commit {{ oid }} }} }}
     reviewRequests(first: 10) {{ nodes {{ asCodeOwner requestedReviewer {{ ... on User {{ id login name }} ... on Team {{ teamName: name }} }} }} }}
     timelineItems(itemTypes: [REVIEW_REQUESTED_EVENT], last: 20) {{ nodes {{ ... on ReviewRequestedEvent {{
-      createdAt requestedReviewer {{ ... on User {{ login }} ... on Team {{ teamName: name }} }}
+      createdAt actor {{ login }} requestedReviewer {{ ... on User {{ login }} ... on Team {{ teamName: name }} }}
     }} }} }}
     commits(last: 1) {{ nodes {{ commit {{ oid committedDate messageHeadline author {{ name user {{ login }} }} statusCheckRollup {{ state contexts(first: 30) {{ nodes {{
       __typename
@@ -244,11 +246,12 @@ fn pr_query() -> String {
     let fields = pr_fields();
     format!(
         r#"
-query($mine: String!, $review: String!, $withReview: Boolean!) {{
+query($mine: String!, $review: String!, $reviewed: String!, $withReview: Boolean!) {{
   viewer {{ login name }}
   rateLimit {{ cost remaining limit resetAt }}
   mine: search(query: $mine, type: ISSUE, first: 50) {{ nodes {{ {fields} }} }}
   review: search(query: $review, type: ISSUE, first: 50) @include(if: $withReview) {{ nodes {{ {fields} }} }}
+  reviewed: search(query: $reviewed, type: ISSUE, first: 30) @include(if: $withReview) {{ nodes {{ {fields} }} }}
 }}"#
     )
 }
@@ -413,18 +416,32 @@ pub fn open_threads(node: &Value) -> Vec<Thread> {
     out
 }
 
-/// When each reviewer or team was last asked to review.
-pub fn request_times(node: &Value) -> BTreeMap<String, String> {
-    let mut out: BTreeMap<String, String> = BTreeMap::new();
+/// When each reviewer or team was last asked to review, and who asked.
+pub fn request_times(node: &Value) -> (BTreeMap<String, String>, BTreeMap<String, String>) {
+    let mut at_by: BTreeMap<String, String> = BTreeMap::new();
+    let mut asked_by: BTreeMap<String, String> = BTreeMap::new();
     for e in node["timelineItems"]["nodes"].as_array().into_iter().flatten() {
         let who = e["requestedReviewer"]["login"].as_str().or(e["requestedReviewer"]["teamName"].as_str());
         if let (Some(who), Some(at)) = (who, e["createdAt"].as_str()) {
-            if out.get(who).is_none_or(|prev| at > prev.as_str()) {
-                out.insert(who.to_string(), at.to_string());
+            if at_by.get(who).is_none_or(|prev| at > prev.as_str()) {
+                at_by.insert(who.to_string(), at.to_string());
+                match e["actor"]["login"].as_str() {
+                    Some(actor) => asked_by.insert(who.to_string(), actor.to_string()),
+                    None => asked_by.remove(who),
+                };
             }
         }
     }
-    out
+    (at_by, asked_by)
+}
+
+/// The merge methods a repository allows, in GitHub's order.
+pub fn merge_methods(repo: &Value) -> Vec<String> {
+    [("mergeCommitAllowed", "MERGE"), ("squashMergeAllowed", "SQUASH"), ("rebaseMergeAllowed", "REBASE")]
+        .iter()
+        .filter(|(field, _)| repo[*field].as_bool().unwrap_or(false))
+        .map(|(_, method)| method.to_string())
+        .collect()
 }
 
 pub fn normalize_pr(node: &Value, relation: &str) -> Pr {
@@ -464,6 +481,8 @@ pub fn normalize_pr(node: &Value, relation: &str) -> Pr {
     let labels = node["labels"]["nodes"].as_array().into_iter().flatten().filter_map(|l| l["name"].as_str().map(str::to_string)).collect();
     let commit = &node["commits"]["nodes"][0]["commit"];
     let rollup = &commit["statusCheckRollup"];
+    let (requested_at, requested_by) = request_times(node);
+    let auto = &node["autoMergeRequest"];
     Pr {
         id: s(&node["id"]),
         number: node["number"].as_i64().unwrap_or(0),
@@ -497,7 +516,17 @@ pub fn normalize_pr(node: &Value, relation: &str) -> Pr {
         comments,
         reviews,
         requested_reviewers: requested,
-        requested_at: request_times(node),
+        requested_at,
+        requested_by,
+        merge_methods: merge_methods(&node["repository"]),
+        default_merge_method: opt(&node["repository"]["viewerDefaultMergeMethod"]),
+        auto_merge_allowed: node["repository"]["autoMergeAllowed"].as_bool().unwrap_or(false),
+        auto_merge: auto.is_object().then(|| AutoMerge {
+            method: s(&auto["mergeMethod"]),
+            enabled_by: auto["enabledBy"]["login"].as_str().unwrap_or("").to_string(),
+        }),
+        viewer_can_enable_auto_merge: node["viewerCanEnableAutoMerge"].as_bool().unwrap_or(false),
+        viewer_can_disable_auto_merge: node["viewerCanDisableAutoMerge"].as_bool().unwrap_or(false),
         failed_checks: failed_checks(rollup),
         user_ids,
         viewer_can_update: node["viewerCanUpdate"].as_bool().unwrap_or(false),
@@ -515,15 +544,18 @@ pub struct PrList {
     pub people: BTreeMap<String, String>,
 }
 
-/// Your open PRs, plus PRs that request your review when that setting is on.
+/// Your open PRs. When review requests are on, also PRs that request your review, and other
+/// people's open PRs you reviewed, so they stay in the list after your review until they close.
 pub async fn fetch_pull_requests(host: &str, token: &str, include_review_requests: bool, purpose: &str) -> Result<PrList, GhError> {
     let data = graphql(host, token, &pr_query(), json!({
         "mine": "is:pr is:open author:@me archived:false sort:updated-desc",
         "review": "is:pr is:open review-requested:@me archived:false sort:updated-desc",
+        "reviewed": "is:pr is:open reviewed-by:@me -author:@me archived:false sort:updated-desc",
         "withReview": include_review_requests,
     }), purpose, false).await?;
     let mut prs: Vec<Pr> = Vec::new();
-    for (list, relation) in [("mine", "author"), ("review", "review-requested")] {
+    // A PR in more than one list keeps the first: a new request after your review counts as a request.
+    for (list, relation) in [("mine", "author"), ("review", "review-requested"), ("reviewed", "reviewed")] {
         for n in data[list]["nodes"].as_array().into_iter().flatten() {
             if n["id"].as_str().is_some_and(|id| !prs.iter().any(|p| p.id == id)) {
                 prs.push(normalize_pr(n, relation));
@@ -635,6 +667,76 @@ mutation($pr: ID!, $event: PullRequestReviewEvent!, $body: String, $commit: GitO
 pub async fn submit_review(host: &str, token: &str, pr_id: &str, event: &str, body: &str, commit: Option<&str>) -> Result<(), GhError> {
     let body = if body.trim().is_empty() { Value::Null } else { json!(body) };
     graphql(host, token, REVIEW, json!({ "pr": pr_id, "event": event, "body": body, "commit": commit }), "action", true).await.map(|_| ())
+}
+
+const MERGE: &str = r#"
+mutation($pr: ID!, $method: PullRequestMergeMethod!, $head: GitObjectID) {
+  mergePullRequest(input: { pullRequestId: $pr, mergeMethod: $method, expectedHeadOid: $head }) { pullRequest { id merged } }
+}"#;
+const ENABLE_AUTO_MERGE: &str = r#"
+mutation($pr: ID!, $method: PullRequestMergeMethod!) {
+  enablePullRequestAutoMerge(input: { pullRequestId: $pr, mergeMethod: $method }) { pullRequest { id } }
+}"#;
+const DISABLE_AUTO_MERGE: &str = r#"
+mutation($pr: ID!) { disablePullRequestAutoMerge(input: { pullRequestId: $pr }) { pullRequest { id } } }"#;
+const REPLY: &str = r#"
+mutation($thread: ID!, $body: String!) {
+  addPullRequestReviewThreadReply(input: { pullRequestReviewThreadId: $thread, body: $body }) { comment { id } }
+}"#;
+const SUGGESTED: &str = r#"
+query($pr: ID!) { node(id: $pr) { ... on PullRequest { suggestedReviewers { reviewer { login name } } } } }"#;
+
+/// Merges a PR. head makes GitHub refuse when someone pushed since the last check.
+pub async fn merge_pr(host: &str, token: &str, pr_id: &str, method: &str, head: Option<&str>) -> Result<(), GhError> {
+    graphql(host, token, MERGE, json!({ "pr": pr_id, "method": method, "head": head }), "action", true).await.map(|_| ())
+}
+
+/// Turns auto-merge on with a method, or off when method is None.
+pub async fn set_auto_merge(host: &str, token: &str, pr_id: &str, method: Option<&str>) -> Result<(), GhError> {
+    match method {
+        Some(m) => graphql(host, token, ENABLE_AUTO_MERGE, json!({ "pr": pr_id, "method": m }), "action", true).await,
+        None => graphql(host, token, DISABLE_AUTO_MERGE, json!({ "pr": pr_id }), "action", true).await,
+    }
+    .map(|_| ())
+}
+
+/// Replies to a review thread.
+pub async fn reply_thread(host: &str, token: &str, thread_id: &str, body: &str) -> Result<(), GhError> {
+    graphql(host, token, REPLY, json!({ "thread": thread_id, "body": body }), "action", true).await.map(|_| ())
+}
+
+/// People GitHub suggests as reviewers, from who changed the same files: (login, name).
+pub async fn suggested_reviewers(host: &str, token: &str, pr_id: &str) -> Result<Vec<(String, String)>, GhError> {
+    let data = graphql(host, token, SUGGESTED, json!({ "pr": pr_id }), "other", false).await?;
+    Ok(data["node"]["suggestedReviewers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| Some((s["reviewer"]["login"].as_str()?.to_string(), s["reviewer"]["name"].as_str().unwrap_or("").to_string())))
+        .collect())
+}
+
+/// Splits names into user logins and team slugs ("org/team" gives "team"), or None when a name
+/// isn't valid or the list is empty or too long.
+pub fn reviewer_lists(names: &[String]) -> Option<(Vec<String>, Vec<String>)> {
+    let valid = |s: &str| !s.is_empty() && s.len() <= 100 && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
+    let (mut users, mut teams) = (Vec::new(), Vec::new());
+    for raw in names {
+        let name = raw.trim().trim_start_matches('@');
+        match name.split_once('/') {
+            Some((org, team)) if valid(org) && valid(team) => teams.push(team.to_string()),
+            None if valid(name) => users.push(name.to_string()),
+            _ => return None,
+        }
+    }
+    let total = users.len() + teams.len();
+    (total > 0 && total <= 15).then_some((users, teams))
+}
+
+/// Asks people and teams to review, keeping the reviewers already requested.
+pub async fn add_reviewers(host: &str, token: &str, repo: &str, number: i64, users: &[String], teams: &[String]) -> Result<(), GhError> {
+    let body = json!({ "reviewers": users, "team_reviewers": teams });
+    rest_send(host, token, reqwest::Method::POST, &format!("/repos/{repo}/pulls/{number}/requested_reviewers"), body).await.map(|_| ())
 }
 
 pub async fn resolve_thread(host: &str, token: &str, thread_id: &str) -> Result<(), GhError> {
@@ -955,13 +1057,39 @@ mod tests {
     #[test]
     fn request_times_keep_the_latest() {
         let node = json!({ "timelineItems": { "nodes": [
-            { "createdAt": "2026-11-16T10:00:00Z", "requestedReviewer": { "login": "rh" } },
-            { "createdAt": "2026-11-17T10:00:00Z", "requestedReviewer": { "login": "rh" } },
+            { "createdAt": "2026-11-16T10:00:00Z", "actor": { "login": "amy" }, "requestedReviewer": { "login": "rh" } },
+            { "createdAt": "2026-11-17T10:00:00Z", "actor": { "login": "bc" }, "requestedReviewer": { "login": "rh" } },
             { "createdAt": "2026-11-15T10:00:00Z", "requestedReviewer": { "teamName": "core" } },
             {}
         ] } });
-        let t = request_times(&node);
+        let (t, by) = request_times(&node);
         assert_eq!(t["rh"], "2026-11-17T10:00:00Z");
         assert_eq!(t["core"], "2026-11-15T10:00:00Z");
+        assert_eq!(by.get("rh").map(String::as_str), Some("bc"));
+        assert_eq!(by.get("core"), None);
+    }
+
+    #[test]
+    fn merge_settings_come_from_the_repository() {
+        let repo = json!({ "mergeCommitAllowed": false, "squashMergeAllowed": true, "rebaseMergeAllowed": true });
+        assert_eq!(merge_methods(&repo), vec!["SQUASH", "REBASE"]);
+        assert!(merge_methods(&Value::Null).is_empty());
+        let node = json!({
+            "id": "P1", "repository": { "nameWithOwner": "o/r", "squashMergeAllowed": true, "viewerDefaultMergeMethod": "SQUASH", "autoMergeAllowed": true },
+            "autoMergeRequest": { "mergeMethod": "SQUASH", "enabledBy": { "login": "me" } },
+            "viewerCanDisableAutoMerge": true
+        });
+        let pr = normalize_pr(&node, "author");
+        assert_eq!(pr.default_merge_method.as_deref(), Some("SQUASH"));
+        assert!(pr.auto_merge_allowed && pr.viewer_can_disable_auto_merge && !pr.viewer_can_enable_auto_merge);
+        assert_eq!(pr.auto_merge, Some(AutoMerge { method: "SQUASH".into(), enabled_by: "me".into() }));
+        assert_eq!(normalize_pr(&json!({ "autoMergeRequest": null }), "author").auto_merge, None);
+    }
+
+    #[test]
+    fn reviewer_names_are_checked() {
+        assert_eq!(reviewer_lists(&["amy".into(), "o/core-team".into(), "@bc".into()]), Some((vec!["amy".into(), "bc".into()], vec!["core-team".into()])));
+        assert_eq!(reviewer_lists(&["bad name".into()]), None);
+        assert_eq!(reviewer_lists(&[]), None);
     }
 }

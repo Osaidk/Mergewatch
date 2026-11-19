@@ -20,6 +20,9 @@ pub fn your_turn(pr: &Pr, viewer: &str, ignore_bots: bool) -> (bool, Option<Stri
     if pr.relation == "review-requested" {
         return (true, Some(pr.updated_at.clone()));
     }
+    if pr.relation == "reviewed" {
+        return reviewed_turn(pr, viewer);
+    }
     let me = viewer.to_lowercase();
     let mine = |login: &str| login.to_lowercase() == me;
     let skip = |login: &str| mine(login) || (ignore_bots && is_bot(login));
@@ -55,6 +58,52 @@ pub fn your_turn(pr: &Pr, viewer: &str, ignore_bots: bool) -> (bool, Option<Stri
     let last_other = latest.values().filter(|(_, reply)| *reply).map(|(t, _)| *t).max().unwrap_or(0);
     let turn = last_other > last_mine;
     (turn, turn.then(|| iso_from_ms(last_other)))
+}
+
+/// On someone else's PR you reviewed without approving: your turn when the author commented,
+/// replied, or pushed after your last review or comment.
+fn reviewed_turn(pr: &Pr, viewer: &str) -> (bool, Option<String>) {
+    if viewer_review(pr, viewer).as_deref() == Some("APPROVED") {
+        return (false, None);
+    }
+    let me = viewer.to_lowercase();
+    let author = pr.author.to_lowercase();
+    let mut mine = 0;
+    let mut theirs = ms_opt(pr.last_commit_at.as_deref());
+    for (login, t) in pr.comments.iter().map(|c| (&c.author, ms(&c.created_at))).chain(pr.reviews.iter().map(|r| (&r.author, ms_opt(r.submitted_at.as_deref())))) {
+        let login = login.to_lowercase();
+        if login == me {
+            mine = mine.max(t);
+        } else if login == author {
+            theirs = theirs.max(t);
+        }
+    }
+    let turn = mine > 0 && theirs > mine;
+    (turn, turn.then(|| iso_from_ms(theirs)))
+}
+
+/// Your latest review on someone else's PR: the last approval or change request (a dismissal
+/// cancels it), or COMMENTED when you only left comments. None when you haven't reviewed.
+pub fn viewer_review(pr: &Pr, viewer: &str) -> Option<String> {
+    if pr.relation == "author" {
+        return None;
+    }
+    let me = viewer.to_lowercase();
+    let mut mine: Vec<&Review> = pr.reviews.iter().filter(|r| r.author.to_lowercase() == me && r.state != "PENDING").collect();
+    mine.sort_by_key(|r| ms_opt(r.submitted_at.as_deref()));
+    let mut decision: Option<&str> = None;
+    for r in &mine {
+        match r.state.as_str() {
+            "APPROVED" | "CHANGES_REQUESTED" => decision = Some(&r.state),
+            "DISMISSED" => decision = None,
+            _ => {}
+        }
+    }
+    match decision {
+        Some(d) => Some(d.to_string()),
+        None if mine.iter().any(|r| r.state == "COMMENTED") => Some("COMMENTED".into()),
+        None => None,
+    }
 }
 
 /// Latest activity by a person: a comment, a review, the last commit, or opening the PR.
@@ -171,6 +220,14 @@ pub fn blocked_on(pr: &Pr, viewer: &str) -> Option<Blocked> {
     if pr.relation == "review-requested" {
         return blocked("you", me(), "Your review is requested");
     }
+    if pr.relation == "reviewed" {
+        let author = vec![pr.author.clone()];
+        return match pr.viewer_review.as_deref() {
+            _ if pr.your_turn => blocked("you", me(), format!("{} responded after your review", pr.author)),
+            Some("APPROVED") => blocked("author", author, format!("You approved. Waiting on {} to merge", pr.author)),
+            _ => blocked("author", author, format!("Waiting on {} to respond to your review", pr.author)),
+        };
+    }
     if pr.is_draft {
         return blocked("draft", me(), "Draft: mark it ready for review when it's done");
     }
@@ -240,6 +297,7 @@ pub fn since_review_url(pr: &Pr, viewer: &str) -> Option<String> {
 pub fn annotate(prs: Vec<Pr>, viewer: &str, ignore_bots: bool, stale_days: i64, now: i64) -> Vec<Pr> {
     prs.into_iter()
         .map(|mut pr| {
+            pr.viewer_review = viewer_review(&pr, viewer);
             let (turn, since) = your_turn(&pr, viewer, ignore_bots);
             pr.your_turn = turn;
             pr.your_turn_since = since;
@@ -398,6 +456,35 @@ mod tests {
         assert_eq!(since_review_url(&p, "me").as_deref(), Some("https://gh/o/r/pull/5/files/aaa..bbb"));
         assert_eq!(since_review_url(&Pr { head_oid: Some("aaa".into()), ..p.clone() }, "me"), None);
         assert_eq!(since_review_url(&Pr { relation: "author".into(), ..p }, "me"), None);
+    }
+
+    #[test]
+    fn reviewed_prs_track_your_review_and_the_authors_reply() {
+        let base = Pr { relation: "reviewed".into(), author: "amy".into(), last_commit_at: Some("2026-11-17T09:00:00Z".into()), ..Default::default() };
+        let changes = Pr { reviews: vec![review("me", "CHANGES_REQUESTED", "2026-11-17T10:00:00Z")], ..base.clone() };
+        assert_eq!(viewer_review(&changes, "me").as_deref(), Some("CHANGES_REQUESTED"));
+        assert!(!your_turn(&changes, "me", true).0);
+        assert_eq!(kind(&annotate(vec![changes.clone()], "me", true, 0, 0)[0]).0, "author");
+        // The author pushed after your review: your turn.
+        let pushed = Pr { last_commit_at: Some("2026-11-17T11:00:00Z".into()), ..changes.clone() };
+        assert!(your_turn(&pushed, "me", true).0);
+        // Someone else's comment doesn't count; the author's does.
+        let other = Pr { comments: vec![comment("bc", "2026-11-17T11:00:00Z")], ..changes.clone() };
+        assert!(!your_turn(&other, "me", true).0);
+        let replied = Pr { comments: vec![comment("amy", "2026-11-17T11:00:00Z")], ..changes };
+        assert!(your_turn(&replied, "me", true).0);
+        // After you approve, it waits on the author to merge.
+        let approved = Pr { reviews: vec![review("me", "APPROVED", "2026-11-17T12:00:00Z")], last_commit_at: Some("2026-11-17T13:00:00Z".into()), ..base.clone() };
+        let a = &annotate(vec![approved], "me", true, 0, 0)[0];
+        assert!(!a.your_turn);
+        assert_eq!(a.viewer_review.as_deref(), Some("APPROVED"));
+        assert_eq!(a.blocked.as_ref().map(|b| b.reason.as_str()), Some("You approved. Waiting on amy to merge"));
+        // A comment after an approval keeps the approval; a dismissal leaves only the comment.
+        let commented = Pr { reviews: vec![review("me", "APPROVED", "2026-11-17T12:00:00Z"), review("me", "COMMENTED", "2026-11-17T12:30:00Z")], ..base.clone() };
+        assert_eq!(viewer_review(&commented, "me").as_deref(), Some("APPROVED"));
+        let dismissed = Pr { reviews: vec![review("me", "COMMENTED", "2026-11-17T11:00:00Z"), review("me", "APPROVED", "2026-11-17T12:00:00Z"), review("me", "DISMISSED", "2026-11-17T12:30:00Z")], ..base.clone() };
+        assert_eq!(viewer_review(&dismissed, "me").as_deref(), Some("COMMENTED"));
+        assert_eq!(viewer_review(&Pr { relation: "author".into(), ..commented }, "me"), None);
     }
 
     #[test]
