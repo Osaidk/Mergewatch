@@ -348,13 +348,18 @@ $('view-form').addEventListener('submit', async (e) => {
   await window.api.saveViews(views);
   filter = `view:${view.id}`;
   $('view-dialog').close();
+  render();
 });
 $('view-cancel').addEventListener('click', () => $('view-dialog').close());
 $('view-delete').addEventListener('click', async () => {
   if (!editingView) return;
-  await window.api.saveViews(savedViews().filter((v) => v.id !== editingView.id));
+  const remaining = savedViews().filter((v) => v.id !== editingView.id);
+  // Back to All right away, so the deleted view's tab and Edit view don't linger.
   filter = 'all';
   $('view-dialog').close();
+  if (current?.settings) current.settings.savedViews = remaining;
+  render();
+  await window.api.saveViews(remaining);
 });
 $('edit-view').addEventListener('click', () => {
   const v = savedViews().find((x) => `view:${x.id}` === filter);
@@ -362,6 +367,7 @@ $('edit-view').addEventListener('click', () => {
 });
 
 function renderFilters() {
+  currentFilter(); // Falls back to All when the selected view no longer exists.
   const wrap = $('filters');
   wrap.replaceChildren();
   const tab = (key, label, count, title) => el('button', {
