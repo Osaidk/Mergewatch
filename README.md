@@ -32,7 +32,14 @@ show a warning the first time someone opens the app.
 
 - **One window:** Each open PR appears as a row with its review status, CI
   result, reviewers you're waiting on, and comment count. Select a PR title to
-  open the PR on GitHub. The window follows your system's light or dark theme.
+  open the PR on GitHub.
+- **Theme:** The theme button, beside **Check now** and **Settings**, chooses
+  **Match system**, **Light**, or **Dark**. The window's title bar follows
+  your choice, and Mergewatch remembers it.
+- **New activity:** A PR with activity you haven't seen has a colored bar and a
+  dot. Clicking anywhere on its row marks it as read. So does resting the
+  pointer on the row for about a second; passing over it on the way somewhere
+  else doesn't count.
 - **Notifications:** Desktop notifications for comments, review comments,
   change requests, approvals, failed checks, merge conflicts, stale PRs, and
   merged or closed PRs. Activity from one person on one PR arrives as one

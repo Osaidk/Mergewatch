@@ -101,6 +101,7 @@
     retarget: (prId, base) => invoke('retarget', { prId, base }),
     resolveThread: (prId, threadId) => invoke('resolve_thread', { prId, threadId }),
     rerunFailed: (prId, runId) => invoke('rerun_failed', { prId, runId }),
+    setTheme: (theme) => invoke('set_theme', { theme }),
     submitReview: (prId, event, body) => invoke('submit_review', { prId, event, body: body || null }),
     checkDetails: (prId) => invoke('check_details', { prId }),
     standup: (since) => invoke('standup', { since }),

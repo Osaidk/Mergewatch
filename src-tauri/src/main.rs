@@ -76,6 +76,7 @@ fn main() {
             commands::resolve_thread,
             commands::rerun_failed,
             commands::submit_review,
+            commands::set_theme,
             commands::hide_window,
         ])
         .setup(|app| {

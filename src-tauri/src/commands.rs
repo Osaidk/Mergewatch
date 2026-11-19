@@ -89,6 +89,23 @@ pub async fn resolve_thread(engine: Eng<'_>, pr_id: String, thread_id: String) -
     Ok(engine.change_pr(&pr_id, PrChange::ResolveThread(thread_id)).await)
 }
 
+/// Saves the theme ("system", "light", or "dark") and applies it to the window's title bar.
+#[tauri::command]
+pub fn set_theme(app: AppHandle, engine: Eng<'_>, theme: String) -> Result<String, String> {
+    use tauri::Manager;
+    let theme = settings::clean_theme(&theme).ok_or("Unknown theme.")?;
+    let next = {
+        let mut i = engine.lock();
+        i.settings.theme = theme.clone();
+        i.settings.clone()
+    };
+    engine.save_settings_file(&next);
+    if let Some(w) = app.get_webview_window(crate::window::MAIN) {
+        let _ = w.set_theme(crate::window::native_theme(&theme));
+    }
+    Ok(theme)
+}
+
 #[tauri::command]
 pub async fn submit_review(engine: Eng<'_>, pr_id: String, event: String, body: Option<String>) -> Result<Value, String> {
     Ok(engine.change_pr(&pr_id, PrChange::Review { event, body: body.unwrap_or_default() }).await)

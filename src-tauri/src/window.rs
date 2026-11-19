@@ -4,11 +4,20 @@
 use crate::engine::Engine;
 use std::sync::Arc;
 use tauri::webview::PageLoadEvent;
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, Theme, WebviewUrl, WebviewWindowBuilder};
 
 pub const MAIN: &str = "main";
 
 const WEBVIEW2_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-component-update";
+
+/// The title bar theme for a theme setting. None follows the system.
+pub fn native_theme(theme: &str) -> Option<Theme> {
+    match theme {
+        "light" => Some(Theme::Light),
+        "dark" => Some(Theme::Dark),
+        _ => None,
+    }
+}
 
 pub fn show_window(app: &AppHandle) {
     if let Some(w) = app.get_webview_window(MAIN) {
@@ -23,8 +32,10 @@ pub fn show_window(app: &AppHandle) {
         if app.get_webview_window(MAIN).is_some() {
             return;
         }
+        let theme = app.try_state::<Arc<Engine>>().map(|e| e.lock().settings.theme.clone()).unwrap_or_default();
         let built = WebviewWindowBuilder::new(&app, MAIN, WebviewUrl::App("index.html".into()))
             .title("Mergewatch")
+            .theme(native_theme(&theme))
             .inner_size(1100.0, 760.0)
             .min_inner_size(560.0, 400.0)
             // Tauri's default WebView2 flags, plus no component updates. Without it, WebView2

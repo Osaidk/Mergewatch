@@ -13,6 +13,7 @@
   --accent: #5a54d4;
   --accent-soft: #ecebfa;
   --on-accent: #ffffff;
+  --on-green: #ffffff;
   --green: #2c8a56;
   --red: #cf4a3f;
   --amber: #a66e0b;
@@ -36,36 +37,69 @@
   --mono: "Cascadia Code", "Cascadia Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
+/* Dark tokens apply when the system is dark and the user didn't pick light, or when the user
+   picked dark. The two blocks must stay the same. */
 @media (prefers-color-scheme: dark) {
-  :root {
-    /* Warm charcoal, never pure black. */
-    --bg: #141311;
-    --panel: #1c1b18;
-    --subtle: #22201d;
-    --hover: #2a2824;
-    --border: #35322d;
-    --border-muted: #2a2824;
-    --text: #ede8df;
-    --muted: #a8a196;
-    --faint: #7c766c;
-    --accent: #a5a0ff;
-    --accent-soft: #29273f;
-    --on-accent: #16141f;
-    --green: #62c58f;
-    --red: #ef7b6f;
-    --amber: #ddb052;
+  :root:not([data-theme="light"]) {
+    /* Soft warm charcoal: lighter than black and lower contrast, so it rests the eyes. */
+    --bg: #1f1e1c;
+    --panel: #272624;
+    --subtle: #2c2b28;
+    --hover: #33312e;
+    --border: #413e3a;
+    --border-muted: #34322f;
+    --text: #e4dfd6;
+    --muted: #a39c91;
+    --faint: #827b71;
+    --accent: #a29dfa;
+    --accent-soft: #35334e;
+    --on-accent: #17151f;
+    --on-green: #10140f;
+    --green: #6cc595;
+    --red: #ec8174;
+    --amber: #d9ae58;
     --purple: #b89df3;
-    --gray: #968e84;
+    --gray: #978f85;
     --series-1: #3987e5;
     --series-2: #d95926;
-    --grid: #2a2824;
-    --axis: #3d3a34;
-    --shadow-sm: 0 1px 2px rgb(0 0 0 / 30%);
-    --shadow: 0 1px 2px rgb(0 0 0 / 25%), 0 10px 28px -12px rgb(0 0 0 / 55%);
-    --shadow-lg: 0 2px 8px rgb(0 0 0 / 30%), 0 30px 70px -18px rgb(0 0 0 / 70%);
-    --scrim: rgb(8 7 6 / 55%);
+    --grid: #33312e;
+    --axis: #48443f;
+    --shadow-sm: 0 1px 2px rgb(0 0 0 / 22%);
+    --shadow: 0 1px 2px rgb(0 0 0 / 18%), 0 10px 28px -12px rgb(0 0 0 / 40%);
+    --shadow-lg: 0 2px 8px rgb(0 0 0 / 24%), 0 30px 70px -18px rgb(0 0 0 / 55%);
+    --scrim: rgb(10 9 8 / 50%);
   }
 }
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #1f1e1c;
+  --panel: #272624;
+  --subtle: #2c2b28;
+  --hover: #33312e;
+  --border: #413e3a;
+  --border-muted: #34322f;
+  --text: #e4dfd6;
+  --muted: #a39c91;
+  --faint: #827b71;
+  --accent: #a29dfa;
+  --accent-soft: #35334e;
+  --on-accent: #17151f;
+  --on-green: #10140f;
+  --green: #6cc595;
+  --red: #ec8174;
+  --amber: #d9ae58;
+  --purple: #b89df3;
+  --gray: #978f85;
+  --series-1: #3987e5;
+  --series-2: #d95926;
+  --grid: #33312e;
+  --axis: #48443f;
+  --shadow-sm: 0 1px 2px rgb(0 0 0 / 22%);
+  --shadow: 0 1px 2px rgb(0 0 0 / 18%), 0 10px 28px -12px rgb(0 0 0 / 40%);
+  --shadow-lg: 0 2px 8px rgb(0 0 0 / 24%), 0 30px 70px -18px rgb(0 0 0 / 55%);
+  --scrim: rgb(10 9 8 / 50%);
+}
+:root[data-theme="light"] { color-scheme: light; }
 
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -484,10 +518,7 @@ kbd {
 .review-item.approved svg { color: var(--green); }
 .review-item.changes svg { color: var(--red); }
 .review-item.pending svg { color: var(--amber); }
-.label.ready { color: #fff; background: var(--green); }
-@media (prefers-color-scheme: dark) {
-  .label.ready { color: #10140f; }
-}
+.label.ready { color: var(--on-green); background: var(--green); }
 .inline-action {
   height: 22px;
   padding: 0 9px;
@@ -551,11 +582,8 @@ kbd {
 }
 .act-btn svg { width: 14px; height: 14px; }
 .act-btn:hover { background: var(--subtle); border-color: color-mix(in srgb, var(--text) 18%, var(--border)); }
-.act-btn.approve { border-color: transparent; background: var(--green); color: #fff; }
+.act-btn.approve { border-color: transparent; background: var(--green); color: var(--on-green); }
 .act-btn.approve:hover { background: color-mix(in srgb, var(--green) 88%, var(--text)); }
-@media (prefers-color-scheme: dark) {
-  .act-btn.approve { color: #10140f; }
-}
 .you-approved { display: inline-flex; align-items: center; gap: 5px; color: var(--green); font-size: 12px; font-weight: 550; }
 .you-approved svg { width: 14px; height: 14px; }
 
@@ -1347,3 +1375,11 @@ dialog.review-dialog { width: min(520px, calc(100vw - 32px)); }
 }
 .review-body:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 .review-hint { display: block; margin: 8px 0 4px; color: var(--muted); font-size: 12px; }
+
+/* ---------- Theme menu ---------- */
+
+.theme-item { display: flex; align-items: center; gap: 9px; }
+.theme-item > span { flex: 1; }
+.theme-item svg { color: var(--muted); }
+.theme-item[aria-checked="true"] { color: var(--text); font-weight: 600; }
+.theme-item[aria-checked="true"] svg:last-child { color: var(--accent); }

@@ -156,6 +156,8 @@ pub struct Settings {
     pub muted_repos: Vec<String>,
     /// The global shortcut that opens the quick switcher, such as "Ctrl+Shift+Alt+M".
     pub switcher_shortcut: String,
+    /// "system", "light", or "dark".
+    pub theme: String,
 }
 
 impl Default for Settings {
@@ -178,6 +180,7 @@ impl Default for Settings {
             saved_views: Vec::new(),
             muted_repos: Vec::new(),
             switcher_shortcut: DEFAULT_SHORTCUT.into(),
+            theme: "system".into(),
         }
     }
 }
@@ -226,6 +229,11 @@ pub fn clean_repo(v: &str) -> Option<String> {
     let v = v.trim();
     let ok = v.len() <= 140 && v.split('/').count() == 2 && v.chars().all(|c| c.is_ascii_alphanumeric() || "-_./".contains(c));
     ok.then(|| v.to_string())
+}
+
+/// One of the themes, or None.
+pub fn clean_theme(v: &str) -> Option<String> {
+    matches!(v, "system" | "light" | "dark").then(|| v.to_string())
 }
 
 /// Keys joined with +, such as "Ctrl+Shift+Alt+M". The shortcut module checks it fully.
@@ -324,6 +332,7 @@ pub fn apply_form(current: &Settings, input: &Value) -> (Settings, Option<String
         saved_views: current.saved_views.clone(),
         muted_repos,
         switcher_shortcut: clean_shortcut(&input["switcherShortcut"], &current.switcher_shortcut),
+        theme: current.theme.clone(),
     };
     let token = if bool_or(&input["clearToken"], false) {
         Some(String::new())
@@ -367,6 +376,16 @@ pub fn write_token(token: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn theme_defaults_to_system_and_survives_the_form() {
+        assert_eq!(Settings::default().theme, "system");
+        assert_eq!(clean_theme("dark").as_deref(), Some("dark"));
+        assert_eq!(clean_theme("solarized"), None);
+        let current = Settings { theme: "light".into(), ..Default::default() };
+        let (next, _) = apply_form(&current, &json!({ "theme": "dark" }));
+        assert_eq!(next.theme, "light", "the form doesn't change the theme; set_theme does");
+    }
 
     #[test]
     fn form_values_are_clamped_and_cleaned() {

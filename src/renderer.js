@@ -36,6 +36,9 @@ const ICONS = {
   clipboard: { d: ['M5.5 3H4.25v10.5h7.5V3H10.5', 'M6 2.25h4v1.75H6z', 'M6 7.5h4', 'M6 10h3'] },
   search: { d: ['M10.5 10.5 13.5 13.5'], c: [[7, 7, 4.25]] },
   play: { d: ['M5 3.5v9l7-4.5z'] },
+  sun: { d: ['M8 1.75v1.5', 'M8 12.75v1.5', 'M1.75 8h1.5', 'M12.75 8h1.5', 'M3.58 3.58l1.06 1.06', 'M11.36 11.36l1.06 1.06', 'M3.58 12.42l1.06-1.06', 'M11.36 4.64l1.06-1.06'], c: [[8, 8, 2.75]] },
+  moon: { d: ['M13.25 9.6A5.5 5.5 0 0 1 6.4 2.75a5.5 5.5 0 1 0 6.85 6.85z'] },
+  monitor: { d: ['M2.25 3.25h11.5v7.5H2.25z', 'M5.75 13.75h4.5', 'M8 10.75v3'] },
   rocket: { d: ['M8 2c2.5 1.5 3.5 4 3 7l-1.5 1.5h-3L5 9c-.5-3 .5-5.5 3-7z', 'M6 12.5 5 14', 'M10 12.5l1 1.5'], c: [[8, 6.5, 1]] }
 };
 
@@ -855,6 +858,11 @@ function openMenu(button, pr) {
       window.api.muteRepo(pr.repo, true);
       toast(`No notifications from ${pr.repo}. To undo, open the row menu or Settings.`);
     }));
+  placeMenu(button, items);
+}
+
+/** Shows the shared menu under a button, or above it when there's no room below. */
+function placeMenu(button, items) {
   menu.replaceChildren(...items);
   menu.hidden = false;
   const r = button.getBoundingClientRect();
@@ -2034,6 +2042,73 @@ $('open-switcher').append(icon('search'));
 $('open-standup').append(icon('clipboard'));
 $('refresh').addEventListener('click', () => window.api.pollNow());
 $('open-settings').addEventListener('click', openSettings);
+
+// ---------- Theme ----------
+
+const THEMES = [
+  { value: 'system', label: 'Match system', icon: 'monitor' },
+  { value: 'light', label: 'Light', icon: 'sun' },
+  { value: 'dark', label: 'Dark', icon: 'moon' }
+];
+
+/** Shows a theme: "light" and "dark" pick one, anything else follows the system. */
+function applyTheme(theme) {
+  const t = THEMES.find((x) => x.value === theme) || THEMES[0];
+  const root = document.documentElement;
+  if (t.value === 'system') delete root.dataset.theme;
+  else root.dataset.theme = t.value;
+  try { localStorage.setItem('mw.theme', t.value); } catch { /* theme.js falls back to the system. */ }
+  const button = $('open-theme');
+  if (button.dataset.icon !== t.icon) {
+    button.replaceChildren(icon(t.icon));
+    button.dataset.icon = t.icon;
+  }
+  button.title = `Theme: ${t.label}`;
+  button.setAttribute('aria-label', `Theme: ${t.label}`);
+}
+
+async function setTheme(theme) {
+  applyTheme(theme); // Right away, without waiting for the settings to save.
+  if (current?.settings) current.settings.theme = theme;
+  const r = await window.api.setTheme(theme).catch((err) => ({ error: String(err) }));
+  if (r?.error) toast(`Could not save the theme: ${r.error}`, 'error');
+}
+
+$('open-theme').addEventListener('click', (e) => {
+  const button = e.currentTarget;
+  if (menuFor === button) { closeMenu(); return; }
+  closeMenu();
+  const chosen = current?.settings?.theme || 'system';
+  placeMenu(button, THEMES.map((t) => el('button', {
+    type: 'button', role: 'menuitemradio', class: 'menu-item theme-item', 'aria-checked': String(t.value === chosen),
+    onclick: () => { closeMenu(); setTheme(t.value); }
+  }, [icon(t.icon), el('span', { text: t.label }), t.value === chosen ? icon('check') : null])));
+});
+applyTheme(document.documentElement.dataset.theme || 'system');
+
+// ---------- Reading a row ----------
+// Clicking an unread row marks it read. So does resting the pointer on it for a moment; a
+// quick pass on the way somewhere else doesn't count.
+
+const HOVER_READ_MS = 900;
+let hoverTimer = null;
+let hoverId = null;
+
+function markRowRead(id) {
+  if (id && current?.unread?.[id]) window.api.markRead(id);
+}
+
+for (const list of document.querySelectorAll('#view-prs .pr-list')) {
+  list.addEventListener('click', (e) => markRowRead(e.target.closest('.pr')?.dataset.id));
+  list.addEventListener('mouseover', (e) => {
+    const id = e.target.closest('.pr.unread')?.dataset.id || null;
+    if (id === hoverId) return;
+    clearTimeout(hoverTimer);
+    hoverId = id;
+    if (id) hoverTimer = setTimeout(() => markRowRead(id), HOVER_READ_MS);
+  });
+  list.addEventListener('mouseleave', () => { clearTimeout(hoverTimer); hoverId = null; });
+}
 $('error-settings').addEventListener('click', openSettings);
 $('clear-activity').addEventListener('click', () => window.api.clearActivity());
 $('search').addEventListener('input', () => { renderList(); renderCommits(); });
@@ -2102,6 +2177,7 @@ document.addEventListener('keydown', (e) => {
 function accept(s) {
   if (current && s.seq <= current.seq) return;
   current = s;
+  applyTheme(s.settings?.theme);
   setBusy('prs', !!s.polling);
   render();
   if ($('settings').open) renderUsage();
