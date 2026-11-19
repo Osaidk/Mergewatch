@@ -177,7 +177,8 @@ tracker, start off.
   unread, and the PR that has waited longest for a review. **Install Rainmeter
   skin** in **Settings** adds a skin styled like Rainmeter's illustro skins and
   loads it. Select the skin's title to open Mergewatch. The feed sends no GitHub
-  requests.
+  requests. For setup, customization, and troubleshooting, see
+  [Mergewatch for Rainmeter](docs/rainmeter.md).
 - **Release tracker (extra):** Each entry in the **Merged** list shows the first
   release that contains it, such as **Released in v1.2**, and the environments
   whose latest successful deployment contains it, such as **Live on
@@ -423,6 +424,8 @@ they're set.
 - `src-tauri/src/merged.rs`: The Merged list's window and order.
 - `src-tauri/src/settings.rs`, `store.rs`, `usage.rs`, `quiet.rs`: Settings,
   saved state, the request counter, and quiet hours.
+- `src-tauri/src/feed.rs`: The Rainmeter feed and skin.
+- `docs/rainmeter.md`: Setting up the Rainmeter skin.
 - `scripts/run.js`: Runs Tauri and Cargo with the build output outside the
   project, and copies installers into `dist`.
 - `test/`: JavaScript tests for analytics. Rust tests sit next to the code.
