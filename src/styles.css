@@ -692,6 +692,8 @@ dialog form { display: flex; flex-direction: column; max-height: calc(100vh - 50
 .row-control { display: flex; flex-direction: column; gap: 5px; }
 .row-control input[type="text"], .row-control input[type="password"] { width: 100%; }
 .row-control small, .group small { color: var(--muted); font-size: 12px; }
+.button-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.check:has(input:disabled) { color: var(--muted); }
 .with-unit { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); }
 .with-unit input { width: 90px; }
 .with-unit input[type="time"] { width: 110px; }

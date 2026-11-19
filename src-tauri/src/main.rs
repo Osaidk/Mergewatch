@@ -69,6 +69,8 @@ fn main() {
             commands::analytics_cache_save,
             commands::export_csv,
             commands::install_rainmeter_skin,
+            commands::rainmeter_status,
+            commands::open_rainmeter_site,
             commands::mute_repo,
             commands::save_views,
             commands::check_details,
@@ -91,6 +93,16 @@ fn main() {
             let s = engine.lock().settings.clone();
             if let Err(e) = shortcut::apply(app.handle(), &s) {
                 eprintln!("Quick switcher shortcut: {e}");
+            }
+            // Keeps the Rainmeter skin pointed at this copy of the app, for example after it
+            // moves. Skipped for a test data folder, which must not repoint the real skin.
+            let test_data = std::env::var_os("MW_USER_DATA").is_some_and(|d| !d.is_empty());
+            if s.features.rainmeter && !test_data {
+                if let (Some(skins), Ok(exe)) = (feed::skins_dir(app.path().document_dir().ok()), std::env::current_exe()) {
+                    if let Err(e) = feed::sync_include(&skins, &feed::status_path(&engine.dir), &exe) {
+                        eprintln!("Could not update the Rainmeter skin's settings: {e}");
+                    }
+                }
             }
             tray::create(app.handle())?;
             // Started at sign-in with --hidden: stay in the tray without creating a window.

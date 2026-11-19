@@ -1729,7 +1729,7 @@ function updateSettingsHints() {
     ? 'Stored encrypted in your system keychain.'
     : 'No system keychain is available, so the token is stored unencrypted.';
   $('shortcut-row').hidden = !form.elements['features.quickSwitcher'].checked;
-  $('rainmeter-row').hidden = !form.elements['features.rainmeter'].checked;
+  renderRainmeter();
   const v = Number(form.elements.intervalSeconds.value);
   $('interval-note').textContent = v && v < 60
     ? `Intervals under 60 seconds use more API requests. Range: ${s.minInterval}–${s.maxInterval}.`
@@ -1811,9 +1811,11 @@ function openSettings() {
   renderMuted();
   $('test-result').textContent = '';
   $('test-result').className = 'test-result';
+  rainmeterNote = null;
   updateSettingsHints();
   renderUsage();
   $('settings').showModal();
+  checkRainmeter();
 }
 
 function readForm() {
@@ -1896,24 +1898,82 @@ function renderMuted() {
   ])));
 }
 
-$('rainmeter-install').addEventListener('click', async () => {
+// ---------- Rainmeter ----------
+// Settings asks whether Rainmeter is installed each time it opens and when the window gets focus
+// again, so installing Rainmeter later turns the setup on without restarting Mergewatch.
+
+let rainmeter = null; // { state: 'ready' | 'notStarted' | 'missing', skinInstalled, skinOutdated }
+let rainmeterNote = null; // [text, failed] from the last install, shown until Settings reopens.
+
+async function checkRainmeter() {
+  rainmeter = await window.api.rainmeterStatus().catch(() => null);
+  renderRainmeter();
+}
+
+function rainmeterHint(r) {
+  if (r.state === 'missing') return "Rainmeter isn't installed. To show your counts on the desktop, install Rainmeter, start it one time, then select Check again.";
+  if (r.state === 'notStarted') return "Rainmeter is installed but hasn't made its skins folder yet. Start Rainmeter one time, then select Check again.";
+  if (r.skinOutdated) return 'An earlier version of the skin is installed. Updating saves your copy as Mergewatch.ini.bak.';
+  if (r.skinInstalled) return 'The skin is installed, and your changes to it are kept. Restoring the default saves your copy as Mergewatch.ini.bak.';
+  return 'Counts from each check go to a file that a Rainmeter skin shows. Uses no extra GitHub requests.';
+}
+
+function renderRainmeter() {
+  const box = form.elements['features.rainmeter'];
+  const r = rainmeter || { state: 'ready' }; // Until the answer arrives, block nothing.
+  const ready = r.state === 'ready';
+  // Without Rainmeter, nothing would read the feed, so it stays off. A feed that's already on
+  // can still be turned off.
+  box.disabled = !ready && !box.checked;
+  $('rainmeter-row').hidden = ready && !box.checked;
+  const install = $('rainmeter-install');
+  install.hidden = !ready;
+  install.textContent = !r.skinInstalled ? 'Install Rainmeter skin' : r.skinOutdated ? 'Update Rainmeter skin' : 'Load skin in Rainmeter';
+  $('rainmeter-restore').hidden = !ready || !r.skinInstalled || r.skinOutdated;
+  $('rainmeter-site').hidden = r.state !== 'missing';
+  $('rainmeter-recheck').hidden = ready;
   const note = $('rainmeter-note');
-  const button = $('rainmeter-install');
-  button.disabled = true;
-  note.className = '';
-  note.textContent = 'Installing…';
+  const [text, failed] = rainmeterNote || [rainmeterHint(r), false];
+  note.className = failed ? 'fail-note' : '';
+  note.textContent = text;
+}
+
+async function installRainmeter(restore) {
+  const buttons = [$('rainmeter-install'), $('rainmeter-restore')];
+  buttons.forEach((b) => (b.disabled = true));
+  rainmeterNote = ['Installing…', false];
+  renderRainmeter();
   // The feed must be on for the skin to show anything, so save that first.
-  if (!current.settings.features.rainmeter) await window.api.saveSettings({ ...readForm(), features: { ...readForm().features, rainmeter: true } });
-  const r = await window.api.installRainmeterSkin().catch((err) => ({ ok: false, error: String(err) }));
-  button.disabled = false;
-  if (!r.ok) {
-    note.className = 'fail-note';
-    note.textContent = r.error;
-    return;
+  if (!current.settings.features.rainmeter) {
+    form.elements['features.rainmeter'].checked = true;
+    await window.api.saveSettings({ ...readForm(), features: { ...readForm().features, rainmeter: true } });
   }
-  note.textContent = r.loaded
-    ? `Installed and loaded. The skin is at ${r.path}.`
-    : `Installed at ${r.path}. To show it, open Rainmeter, select Refresh all, then load Mergewatch.ini.`;
+  const r = await window.api.installRainmeterSkin(restore).catch((err) => ({ ok: false, error: String(err) }));
+  buttons.forEach((b) => (b.disabled = false));
+  if (!r.ok) {
+    rainmeterNote = [r.error, true];
+  } else {
+    const what = {
+      created: 'Installed the skin',
+      kept: 'Kept your skin and updated its settings',
+      replaced: restore ? 'Restored the default skin and saved your copy as Mergewatch.ini.bak' : 'Updated the skin and saved your old copy as Mergewatch.ini.bak'
+    }[r.file] || 'Installed the skin';
+    rainmeterNote = [r.loaded
+      ? `${what}, then loaded it in Rainmeter.`
+      : `${what}. To show it, open Rainmeter, select Refresh all, then load Mergewatch.ini.`, false];
+  }
+  await checkRainmeter();
+}
+
+$('rainmeter-install').addEventListener('click', () => installRainmeter(false));
+$('rainmeter-restore').addEventListener('click', () => installRainmeter(true));
+$('rainmeter-site').addEventListener('click', () => window.api.openRainmeterSite());
+$('rainmeter-recheck').addEventListener('click', () => {
+  rainmeterNote = null;
+  checkRainmeter();
+});
+window.addEventListener('focus', () => {
+  if ($('settings').open) checkRainmeter();
 });
 $('cancel').addEventListener('click', () => $('settings').close());
 

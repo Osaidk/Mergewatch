@@ -1,13 +1,26 @@
 //! The Rainmeter feed: a small text file with counts from the last check, and a Rainmeter skin
 //! that shows it. The feed costs no GitHub requests; it reuses what the last check found.
+//!
+//! The default skin ships as `rainmeter/Mergewatch/Mergewatch.ini`. After it's installed, the
+//! skin belongs to the user: Mergewatch writes it only when it's missing or when the user asks to
+//! restore it. What depends on this computer (the feed's path, the app's path, and the
+//! background) goes in `@Resources\Mergewatch.inc`, which Mergewatch keeps up to date.
 
 use crate::model::Pr;
 use crate::time::ms;
+use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 const HOUR_MS: i64 = 60 * 60 * 1000;
+
+/// The default skin, built into the app.
+pub const DEFAULT_SKIN: &str = include_str!("../../rainmeter/Mergewatch/Mergewatch.ini");
+/// Where to get Rainmeter, for Settings when it isn't installed.
+pub const RAINMETER_SITE: &str = "https://www.rainmeter.net/";
+/// The line that marks a skin made for the include file. Skins from before it get replaced.
+const INCLUDE_LINE: &str = "#@#mergewatch.inc";
 
 pub fn status_path(dir: &Path) -> PathBuf {
     dir.join("rainmeter").join("status.txt")
@@ -50,7 +63,7 @@ pub fn status_text(prs: &[Pr], unread: &BTreeMap<String, i64>, people: &BTreeMap
     )
 }
 
-/// Writes the feed when its text changed. Returns the text written.
+/// Writes the feed when its text changed.
 pub fn write(dir: &Path, text: &str) -> std::io::Result<()> {
     let path = status_path(dir);
     if std::fs::read_to_string(&path).is_ok_and(|old| old == text) {
@@ -67,7 +80,7 @@ pub fn remove(dir: &Path) {
     let _ = std::fs::remove_dir_all(dir.join("rainmeter"));
 }
 
-/// Reads Rainmeter's settings file, which is UTF-16 when it starts with a byte order mark.
+/// Reads a Rainmeter file, which is UTF-16 when it starts with a byte order mark.
 fn read_ini(path: &Path) -> Option<String> {
     let bytes = std::fs::read(path).ok()?;
     if bytes.starts_with(&[0xFF, 0xFE]) {
@@ -96,170 +109,106 @@ pub fn rainmeter_exe() -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// The skin, styled like Rainmeter's illustro skins. It uses illustro's background when that
-/// skin is installed.
-pub fn skin_ini(status: &Path, exe: &Path, illustro_background: bool) -> String {
-    let background = if illustro_background {
-        "Background=#SKINSPATH#illustro\\@Resources\\Background.png\nBackgroundMode=3\nBackgroundMargins=0,34,0,14"
-    } else {
-        "BackgroundMode=2\nSolidColor=0,0,0,150"
+fn skin_path(skins: &Path) -> PathBuf {
+    skins.join("Mergewatch").join("Mergewatch.ini")
+}
+
+fn include_path(skins: &Path) -> PathBuf {
+    skins.join("Mergewatch").join("@Resources").join("Mergewatch.inc")
+}
+
+/// Whether a skin reads the include file. Skins written before the include file don't.
+fn uses_include(skin: &str) -> bool {
+    skin.to_lowercase().contains(INCLUDE_LINE)
+}
+
+/// What Settings shows: "ready" when Rainmeter's skins folder exists, "notStarted" when
+/// Rainmeter is installed but hasn't made that folder yet, and "missing" otherwise.
+pub fn rainmeter_state(exe_found: bool, skins: Option<&Path>) -> Value {
+    let state = match (skins, exe_found) {
+        (Some(_), _) => "ready",
+        (None, true) => "notStarted",
+        (None, false) => "missing",
     };
-    let rows = [
-        ("YourTurn", "Your turn", 2),
-        ("Failing", "Failing checks", 3),
-        ("Ready", "Ready to merge", 4),
-        ("Waiting", "Waiting on review", 5),
-        ("Unread", "Unread", 6),
-    ];
-    let mut measures = String::new();
-    let mut meters = String::new();
-    for (i, (key, label, index)) in rows.iter().enumerate() {
-        let y = 40 + i * 20;
-        measures.push_str(&format!(
-            "[measure{key}]\nMeasure=WebParser\nURL=[measureFeed]\nStringIndex={index}\nRegExpSubstitute=1\nSubstitute=\"^$\":\"-\"\n\n"
-        ));
-        meters.push_str(&format!(
-            "[meterLabel{key}]\nMeter=String\nMeterStyle=styleLeftText\nX=10\nY={y}\nW=190\nH=14\nText={label}\n\n\
-             [meterValue{key}]\nMeter=String\nMeterStyle=styleRightText\nMeasureName=measure{key}\nX=200\nY=0r\nW=190\nH=14\nText=%1\n\n\
-             [meterLine{key}]\nMeter=Image\nSolidColor=255,255,255,15\nX=10\nY={}\nW=190\nH=1\n\n",
-            y + 12
-        ));
-    }
-    let oldest_y = 40 + rows.len() * 20;
+    let skin = skins.and_then(|s| read_ini(&skin_path(s)));
+    json!({
+        "state": state,
+        "skinInstalled": skin.is_some(),
+        "skinOutdated": skin.as_deref().is_some_and(|t| !uses_include(t)),
+    })
+}
+
+/// The include file: the values that depend on this computer. Uses illustro's background when
+/// that skin is installed, and a plain dark background otherwise.
+pub fn include_text(status: &Path, exe: &Path, illustro_background: bool) -> String {
+    let (image, mode) = if illustro_background { ("#SKINSPATH#illustro\\@Resources\\Background.png", 3) } else { ("", 2) };
     format!(
-        r#"; Mergewatch for Rainmeter. Mergewatch writes the counts to the feed file after each check.
-; Turn the feed on in Mergewatch: Settings > Features > Rainmeter feed.
-
-[Rainmeter]
-Update=1000
-DynamicWindowSize=1
-AccurateText=1
-{background}
-
-[Metadata]
-Name=Mergewatch
-Author=Mergewatch
-Information=Your pull requests, from the Mergewatch app. Click the title to open Mergewatch.
-Version=1.0
-
-[Variables]
-fontName=Trebuchet MS
-textSize=8
-colorText=255,255,255,205
-colorFaint=255,255,255,120
-statusFile={status}
-
-[measureFeed]
-Measure=WebParser
-URL=file://#statusFile#
-CodePage=65001
-UpdateRate=15
-RegExp=(?siU)Open=(.*)\R.*YourTurn=(.*)\R.*Failing=(.*)\R.*Ready=(.*)\R.*Waiting=(.*)\R.*Unread=(.*)\R.*Oldest=(.*)\R.*Updated=(.*)\R
-
-{measures}[measureOldest]
-Measure=WebParser
-URL=[measureFeed]
-StringIndex=7
-RegExpSubstitute=1
-Substitute="^$":"Turn on the feed in Mergewatch"
-
-[measureUpdated]
-Measure=WebParser
-URL=[measureFeed]
-StringIndex=8
-
-[styleTitle]
-StringAlign=Center
-StringCase=Upper
-StringStyle=Bold
-StringEffect=Shadow
-FontEffectColor=0,0,0,50
-FontColor=#colorText#
-FontFace=#fontName#
-FontSize=10
-AntiAlias=1
-ClipString=1
-
-[styleLeftText]
-StringAlign=Left
-StringStyle=Bold
-StringEffect=Shadow
-FontEffectColor=0,0,0,20
-FontColor=#colorText#
-FontFace=#fontName#
-FontSize=#textSize#
-AntiAlias=1
-ClipString=1
-
-[styleRightText]
-StringAlign=Right
-StringStyle=Bold
-StringEffect=Shadow
-FontEffectColor=0,0,0,20
-FontColor=#colorText#
-FontFace=#fontName#
-FontSize=#textSize#
-AntiAlias=1
-ClipString=1
-
-[meterTitle]
-Meter=String
-MeterStyle=styleTitle
-X=100
-Y=12
-W=190
-H=18
-Text=Mergewatch
-LeftMouseUpAction=["{exe}"]
-ToolTipText=Open Mergewatch
-
-{meters}[meterLabelOldest]
-Meter=String
-MeterStyle=styleLeftText
-X=10
-Y={oldest_y}
-W=190
-H=14
-Text=Waiting longest
-
-[meterValueOldest]
-Meter=String
-MeterStyle=styleLeftText
-MeasureName=measureOldest
-X=10
-Y=14r
-W=190
-H=14
-Text=%1
-FontColor=#colorFaint#
-
-[meterUpdated]
-Meter=String
-MeterStyle=styleRightText
-MeasureName=measureUpdated
-X=200
-Y=18r
-W=190
-H=14
-Text=Updated %1
-FontColor=#colorFaint#
-"#,
+        "; Written by Mergewatch, which keeps this file up to date. To change a value, set it in\n\
+         ; Mergewatch.ini after the @Include line instead.\n\n\
+         [Variables]\n\
+         statusFile={status}\n\
+         mergewatchExe={exe}\n\
+         backgroundImage={image}\n\
+         backgroundMode={mode}\n\
+         backgroundColor=0,0,0,150\n",
         status = status.display(),
         exe = exe.display(),
     )
 }
 
-/// Writes the skin as UTF-16 with a byte order mark, the encoding Rainmeter reads as Unicode.
-pub fn write_skin(skins: &Path, text: &str) -> std::io::Result<PathBuf> {
-    let dir = skins.join("Mergewatch");
-    std::fs::create_dir_all(&dir)?;
-    let path = dir.join("Mergewatch.ini");
+/// Writes text as UTF-16 with a byte order mark and Windows line endings, which Rainmeter reads
+/// as Unicode and text editors keep when they save. Skips the write when nothing changed.
+fn write_utf16(path: &Path, text: &str) -> std::io::Result<()> {
     let mut bytes = vec![0xFF, 0xFE];
-    for unit in text.replace('\n', "\r\n").encode_utf16() {
+    for unit in text.replace("\r\n", "\n").replace('\n', "\r\n").encode_utf16() {
         bytes.extend_from_slice(&unit.to_le_bytes());
     }
-    std::fs::write(&path, bytes)?;
-    Ok(path)
+    if std::fs::read(path).is_ok_and(|old| old == bytes) {
+        return Ok(());
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(path, bytes)
+}
+
+/// What happened to the skin file during an install.
+#[derive(Debug, PartialEq)]
+pub enum SkinFile {
+    /// There was no skin, so the default was written.
+    Created,
+    /// The user's skin was left as it was.
+    Kept,
+    /// The old skin was saved as Mergewatch.ini.bak, then the default was written.
+    Replaced,
+}
+
+/// Installs the skin. The include file is always brought up to date. The skin itself is written
+/// only when it's missing, when `restore` is set, or when it's from before the include file.
+pub fn install(skins: &Path, status: &Path, exe: &Path, restore: bool) -> std::io::Result<SkinFile> {
+    let illustro = skins.join("illustro").join("@Resources").join("Background.png").is_file();
+    write_utf16(&include_path(skins), &include_text(status, exe, illustro))?;
+    let path = skin_path(skins);
+    let result = match read_ini(&path) {
+        None => SkinFile::Created,
+        Some(old) if restore || !uses_include(&old) => {
+            std::fs::copy(&path, path.with_extension("ini.bak"))?;
+            SkinFile::Replaced
+        }
+        Some(_) => return Ok(SkinFile::Kept),
+    };
+    write_utf16(&path, DEFAULT_SKIN)?;
+    Ok(result)
+}
+
+/// Brings the include file up to date when the skin is installed, for example after Mergewatch
+/// moves. Never touches the skin itself.
+pub fn sync_include(skins: &Path, status: &Path, exe: &Path) -> std::io::Result<()> {
+    if !skin_path(skins).is_file() {
+        return Ok(());
+    }
+    let illustro = skins.join("illustro").join("@Resources").join("Background.png").is_file();
+    write_utf16(&include_path(skins), &include_text(status, exe, illustro))
 }
 
 #[cfg(test)]
@@ -287,10 +236,79 @@ mod tests {
     }
 
     #[test]
-    fn skin_points_at_the_feed() {
-        let ini = skin_ini(Path::new("C:\\data\\rainmeter\\status.txt"), Path::new("C:\\Program Files\\Mergewatch\\mergewatch.exe"), true);
-        assert!(ini.contains("statusFile=C:\\data\\rainmeter\\status.txt"));
-        assert!(ini.contains("illustro\\@Resources\\Background.png"));
-        assert!(ini.contains("[measureReady]") && ini.contains("StringIndex=4"));
+    fn default_skin_reads_the_include_file() {
+        assert!(uses_include(DEFAULT_SKIN));
+        for var in ["#statusFile#", "#mergewatchExe#", "#backgroundImage#", "#backgroundMode#", "#backgroundColor#"] {
+            assert!(DEFAULT_SKIN.contains(var), "{var}");
+        }
+        assert!(DEFAULT_SKIN.contains("[measureReady]") && DEFAULT_SKIN.contains("StringIndex=4"));
+    }
+
+    #[test]
+    fn include_points_at_the_feed_and_picks_a_background() {
+        let inc = include_text(Path::new("C:\\data\\rainmeter\\status.txt"), Path::new("C:\\Program Files\\Mergewatch\\mergewatch.exe"), true);
+        assert!(inc.contains("statusFile=C:\\data\\rainmeter\\status.txt"));
+        assert!(inc.contains("mergewatchExe=C:\\Program Files\\Mergewatch\\mergewatch.exe"));
+        assert!(inc.contains("backgroundImage=#SKINSPATH#illustro\\@Resources\\Background.png") && inc.contains("backgroundMode=3"));
+        let plain = include_text(Path::new("s"), Path::new("e"), false);
+        assert!(plain.contains("backgroundImage=\n") && plain.contains("backgroundMode=2"));
+    }
+
+    #[test]
+    fn state_follows_what_is_installed() {
+        let dir = std::env::temp_dir().join(format!("mw-feed-state-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(rainmeter_state(false, None)["state"], "missing");
+        assert_eq!(rainmeter_state(true, None)["state"], "notStarted");
+        let ready = rainmeter_state(false, Some(&dir));
+        assert_eq!((ready["state"].as_str(), ready["skinInstalled"].as_bool()), (Some("ready"), Some(false)));
+        std::fs::create_dir_all(dir.join("Mergewatch")).unwrap();
+        std::fs::write(skin_path(&dir), "[Rainmeter]\n").unwrap();
+        assert_eq!(rainmeter_state(false, Some(&dir))["skinOutdated"], true);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn install_keeps_the_users_skin() {
+        let dir = std::env::temp_dir().join(format!("mw-feed-install-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (status, exe) = (Path::new("C:\\s.txt"), Path::new("C:\\m.exe"));
+
+        assert_eq!(install(&dir, status, exe, false).unwrap(), SkinFile::Created);
+        let skin = read_ini(&skin_path(&dir)).unwrap();
+        assert!(skin.contains("\r\n") && !skin.contains("\r\r"));
+        assert!(read_ini(&include_path(&dir)).unwrap().contains("statusFile=C:\\s.txt"));
+
+        // The user's change survives another install, and the include file follows a new path.
+        write_utf16(&skin_path(&dir), &DEFAULT_SKIN.replace("textSize=8", "textSize=11")).unwrap();
+        assert_eq!(install(&dir, Path::new("C:\\new.txt"), exe, false).unwrap(), SkinFile::Kept);
+        assert!(read_ini(&skin_path(&dir)).unwrap().contains("textSize=11"));
+        assert!(read_ini(&include_path(&dir)).unwrap().contains("statusFile=C:\\new.txt"));
+
+        // Restoring saves the user's copy first.
+        assert_eq!(install(&dir, status, exe, true).unwrap(), SkinFile::Replaced);
+        assert!(read_ini(&skin_path(&dir)).unwrap().contains("textSize=8"));
+        assert!(read_ini(&skin_path(&dir).with_extension("ini.bak")).unwrap().contains("textSize=11"));
+
+        // A skin from before the include file gets replaced, with a backup.
+        write_utf16(&skin_path(&dir), "[Rainmeter]\nstatusFile=old\n").unwrap();
+        assert_eq!(install(&dir, status, exe, false).unwrap(), SkinFile::Replaced);
+        assert!(uses_include(&read_ini(&skin_path(&dir)).unwrap()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn sync_include_waits_for_the_skin() {
+        let dir = std::env::temp_dir().join(format!("mw-feed-sync-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        sync_include(&dir, Path::new("s"), Path::new("e")).unwrap();
+        assert!(!include_path(&dir).exists());
+        install(&dir, Path::new("s"), Path::new("e"), false).unwrap();
+        sync_include(&dir, Path::new("s2"), Path::new("e")).unwrap();
+        assert!(read_ini(&include_path(&dir)).unwrap().contains("statusFile=s2"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

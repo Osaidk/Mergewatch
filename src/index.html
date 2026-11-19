@@ -483,8 +483,13 @@
           <div class="row indent" id="rainmeter-row">
             <span class="row-label"></span>
             <span class="row-control">
-              <span><button type="button" class="btn" id="rainmeter-install">Install Rainmeter skin</button></span>
-              <small id="rainmeter-note">Counts from each check go to a file that a Rainmeter skin shows. Uses no extra GitHub requests.</small>
+              <span class="button-row">
+                <button type="button" class="btn" id="rainmeter-install">Install Rainmeter skin</button>
+                <button type="button" class="btn" id="rainmeter-restore" hidden>Restore default skin</button>
+                <button type="button" class="btn" id="rainmeter-site" hidden>Get Rainmeter</button>
+                <button type="button" class="btn" id="rainmeter-recheck" hidden>Check again</button>
+              </span>
+              <small id="rainmeter-note" aria-live="polite">Counts from each check go to a file that a Rainmeter skin shows. Uses no extra GitHub requests.</small>
             </span>
           </div>
           <label class="check"><input type="checkbox" name="features.releases"> Release tracker <span class="tag">Extra</span></label>

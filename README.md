@@ -175,9 +175,13 @@ tracker, start off.
 - **Rainmeter feed (extra):** After each check, Mergewatch writes counts to a
   small file: your turn, failing checks, ready to merge, waiting on review,
   unread, and the PR that has waited longest for a review. **Install Rainmeter
-  skin** in **Settings** adds a skin styled like Rainmeter's illustro skins and
-  loads it. Select the skin's title to open Mergewatch. The feed sends no GitHub
-  requests. For setup, customization, and troubleshooting, see
+  skin** in **Settings** adds the default skin, styled like Rainmeter's illustro
+  skins, and loads it. After that, the skin is yours to change; Mergewatch
+  doesn't overwrite it unless you select **Restore default skin**. Select the
+  skin's title to open Mergewatch. The feed sends no GitHub requests. Without
+  Rainmeter, the option is unavailable, and Settings links to Rainmeter's
+  website; after you install Rainmeter, set up the skin from **Settings**. For
+  setup, customization, and troubleshooting, see
   [Mergewatch for Rainmeter](docs/rainmeter.md).
 - **Release tracker (extra):** Each entry in the **Merged** list shows the first
   release that contains it, such as **Released in v1.2**, and the environments
@@ -255,7 +259,7 @@ Shortcuts work when you're not typing in a field.
 | **Quiet hours** | Hours, and optionally whole weekends, when notifications are held for one summary. |
 | **Usage** | Read-only. Requests sent in the last hour and the last 24 hours, by purpose, and GitHub's points left this hour. Counts restart when the app restarts. |
 | **Show my rank in each repository** | Shows or hides ranks in **Where you work**. |
-| **Features** | Turns each tool in [Unblocking tools](#unblocking-tools) on or off, sets the quick switcher's shortcut, and installs the Rainmeter skin. The Rainmeter feed and the release tracker start off; the rest start on. |
+| **Features** | Turns each tool in [Unblocking tools](#unblocking-tools) on or off, sets the quick switcher's shortcut, and installs, loads, or restores the Rainmeter skin. The Rainmeter feed and the release tracker start off; the rest start on. The Rainmeter feed is unavailable until Rainmeter is installed. |
 | **Muted repositories** | Repositories you muted from a row's menu. Appears when there are any. **Unmute** takes effect right away. |
 | **Start when I sign in** | Starts the app in the tray when you sign in to your computer. |
 | **Keep running in the tray when the window closes** | Closing the window leaves the app in the tray. To quit, use the tray menu. |
@@ -268,7 +272,8 @@ Shortcuts work when you're not typing in a field.
 | Web view data | `%LOCALAPPDATA%\dev.mergewatch.app\EBWebView` | Managed by macOS | `~/.local/share/dev.mergewatch.app` |
 | Saved access token | Windows Credential Manager | Keychain | Secret Service |
 | Rainmeter feed, when on | `%APPDATA%\dev.mergewatch.app\rainmeter\status.txt` | Not available | Not available |
-| Rainmeter skin, after you install it | `Mergewatch\Mergewatch.ini` in Rainmeter's skins folder | Not available | Not available |
+| Rainmeter skin, after you install it | `Mergewatch\Mergewatch.ini` in Rainmeter's skins folder. Yours to change. | Not available | Not available |
+| Rainmeter skin's computer-specific settings | `Mergewatch\@Resources\Mergewatch.inc` in Rainmeter's skins folder. Mergewatch keeps it up to date. | Not available | Not available |
 
 ## How analytics are counted
 
@@ -425,7 +430,9 @@ they're set.
 - `src-tauri/src/settings.rs`, `store.rs`, `usage.rs`, `quiet.rs`: Settings,
   saved state, the request counter, and quiet hours.
 - `src-tauri/src/feed.rs`: The Rainmeter feed and skin.
-- `docs/rainmeter.md`: Setting up the Rainmeter skin.
+- `rainmeter/Mergewatch/Mergewatch.ini`: The default Rainmeter skin, built into
+  the app.
+- `docs/rainmeter.md`: Setting up and customizing the Rainmeter skin.
 - `scripts/run.js`: Runs Tauri and Cargo with the build output outside the
   project, and copies installers into `dist`.
 - `test/`: JavaScript tests for analytics. Rust tests sit next to the code.

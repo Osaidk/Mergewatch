@@ -4,6 +4,10 @@ The Mergewatch skin shows your pull request (PR) counts on the Windows desktop
 through [Rainmeter](https://www.rainmeter.net/). It's styled like Rainmeter's
 illustro skins, so it fits in next to them.
 
+The Rainmeter feed is optional and starts off. Mergewatch works the same
+without Rainmeter, and you can set up the skin at any time, including after you
+install Rainmeter later.
+
 The skin shows the following:
 
 - **Your turn:** PRs that wait on you.
@@ -12,7 +16,8 @@ The skin shows the following:
 - **Waiting on review:** Your PRs that wait on reviewers.
 - **Unread:** PRs with activity you haven't seen.
 - **Waiting longest:** Your PR that has waited longest for a review, with the
-  reviewer and how long, such as `core #7 · Reed Hamilton · 2d`.
+  reviewer and how long, such as `core #7 · Reed Hamilton · 2d`. Hover over it
+  to see the whole line.
 - **Updated:** The time of Mergewatch's last check.
 
 To open Mergewatch, click the skin's title.
@@ -24,26 +29,46 @@ The skin reads that file every 15 seconds. The feed reuses what the last check
 found, so it sends no extra GitHub requests. The skin never contacts GitHub,
 and it doesn't need your token.
 
-The feed and the skin are in these locations:
+The skin is made of three files, and Mergewatch handles each one differently:
 
-| File | Location |
-|---|---|
-| Feed | `%APPDATA%\dev.mergewatch.app\rainmeter\status.txt` |
-| Skin | `Mergewatch\Mergewatch.ini` in Rainmeter's skins folder |
+| File | What it holds | Who changes it |
+|---|---|---|
+| `%APPDATA%\dev.mergewatch.app\rainmeter\status.txt` | The feed: the counts from the last check. | Mergewatch, after each check. |
+| `Mergewatch\Mergewatch.ini` in Rainmeter's skins folder | The skin: its layout, fonts, colors, and text. | You. Mergewatch writes it only when it's missing or when you restore the default. |
+| `Mergewatch\@Resources\Mergewatch.inc` in Rainmeter's skins folder | The settings that depend on your computer: the feed's path, Mergewatch's path, and the background. | Mergewatch, when you install the skin and each time Mergewatch starts. |
 
 Rainmeter's skins folder is the `SkinPath` in
 `%APPDATA%\Rainmeter\Rainmeter.ini`. By default, it's
 `Documents\Rainmeter\Skins`.
 
-## Before you begin
+The default skin ships with Mergewatch and is in this repository at
+[`rainmeter/Mergewatch/Mergewatch.ini`](../rainmeter/Mergewatch/Mergewatch.ini).
 
-- Install Rainmeter from [the Rainmeter website](https://www.rainmeter.net/).
-  Mergewatch looks for it in `C:\Program Files\Rainmeter` or
-  `C:\Program Files (x86)\Rainmeter`.
-- Start Rainmeter at least one time, so it creates its skins folder.
-- Optional: Keep the illustro skins that come with Rainmeter. When the
-  `illustro` skin folder exists, the Mergewatch skin uses its background.
-  Without it, the skin uses a plain dark background.
+## If you don't have Rainmeter
+
+Until Rainmeter is installed, **Settings > Features > Rainmeter feed** is
+unavailable, and Settings shows **Get Rainmeter** and **Check again** instead.
+Nothing else in Mergewatch changes.
+
+To add Rainmeter later, follow these steps:
+
+1. In Mergewatch, click **Settings**, or press **,** (comma).
+2. In **Features**, click **Get Rainmeter**. The Rainmeter website opens in
+   your browser.
+3. Download and install Rainmeter.
+4. Start Rainmeter one time. It creates its skins folder the first time it
+   runs.
+5. In Mergewatch's Settings, click **Check again**. **Rainmeter feed** becomes
+   available.
+
+Settings also checks again each time you open it and each time you switch back
+to Mergewatch, so you don't need to restart Mergewatch.
+
+Then add the skin. For steps, see [Add the skin](#add-the-skin).
+
+Mergewatch looks for Rainmeter in `C:\Program Files\Rainmeter` or
+`C:\Program Files (x86)\Rainmeter`, and for its skins folder in the places
+listed in [How it works](#how-it-works).
 
 ## Add the skin
 
@@ -51,17 +76,25 @@ Rainmeter's skins folder is the `SkinPath` in
 2. In **Features**, select **Rainmeter feed**. The **Install Rainmeter skin**
    button appears.
 3. Click **Install Rainmeter skin**. Mergewatch turns on the feed, writes the
-   skin to Rainmeter's skins folder, and asks Rainmeter to load it.
+   default skin to Rainmeter's skins folder, and asks Rainmeter to load it.
 4. Click **Save**.
 
 If Rainmeter is running, the skin appears on your desktop, and Settings says
-**Installed and loaded**. If Settings says only **Installed at**, load the skin
-yourself. For steps, see [Load the skin in Rainmeter](#load-the-skin-in-rainmeter).
+that it loaded the skin in Rainmeter. Otherwise, load the skin yourself. For
+steps, see [Load the skin in Rainmeter](#load-the-skin-in-rainmeter).
 
 The skin shows dashes until Mergewatch finishes its next check, which takes a
 few seconds.
 
+When the illustro skins that come with Rainmeter are installed, the skin uses
+illustro's background. Otherwise, it uses a plain dark background.
+
 ### Load the skin in Rainmeter
+
+To show the skin again after you unload it, in Mergewatch's Settings, click
+**Load skin in Rainmeter**. Mergewatch keeps your skin as it is and loads it.
+
+To load it from Rainmeter instead, follow these steps:
 
 1. In the notification area of the taskbar, right-click the Rainmeter icon,
    then click **Manage**.
@@ -81,22 +114,21 @@ Rainmeter handles the skin's position and behavior, like any other skin:
 - **Make it see-through:** Right-click the skin, then choose a value in
   **Settings > Transparency**.
 
-## Update the skin
+## Customize the skin
 
-Mergewatch writes the skin only when you click **Install Rainmeter skin**. After
-you update Mergewatch, click the button again to get the newest skin. The new
-skin replaces `Mergewatch.ini`, so changes you made to that file are lost.
+After you install it, `Mergewatch.ini` is yours. Change its fonts, colors,
+text, layout, or anything else, or replace it with a skin of your own.
+Mergewatch doesn't overwrite it when it starts, when it updates, or when you
+click **Load skin in Rainmeter**.
 
-Clicking the button again is also how you fix a skin that points to the wrong
-place, for example after you move Mergewatch's install folder.
+To edit the skin, follow these steps:
 
-## Change how the skin looks
+1. Right-click the skin, then click **Edit skin**. `Mergewatch.ini` opens in
+   your text editor.
+2. Make your changes, then save the file.
+3. Right-click the skin, then click **Refresh skin**.
 
-To change the skin's text, open `Mergewatch.ini` in a text editor, change the
-values in `[Variables]`, save the file, then right-click the skin and click
-**Refresh skin**.
-
-The variables control these settings:
+The `[Variables]` section has the settings that most people change:
 
 | Variable | What it sets | Default |
 |---|---|---|
@@ -104,11 +136,54 @@ The variables control these settings:
 | `textSize` | The size of the rows, in points | `8` |
 | `colorText` | The color of the labels and counts, as red, green, blue, and opacity | `255,255,255,205` |
 | `colorFaint` | The color of the secondary text | `255,255,255,120` |
-| `statusFile` | The path to the feed | Your feed's path |
 
-Mergewatch saves the file as UTF-16, the encoding Rainmeter reads as Unicode.
-Keep that encoding when you save it, or the `·` in **Waiting longest** might
-show as garbled text.
+Keep these rules in mind when you edit the skin:
+
+- **Keep the `@Include` line:** `@Include=#@#Mergewatch.inc` reads the feed's
+  path, Mergewatch's path, and the background from the include file. Without
+  it, the skin can't find the feed.
+- **Override, don't edit, the include file:** Mergewatch rewrites
+  `Mergewatch.inc` each time it starts, so changes there are lost. To change
+  one of its values, set the same variable in `Mergewatch.ini` after the
+  `@Include` line. For example, to use a solid background even when illustro
+  is installed, add `backgroundMode=2`.
+- **Keep the file's encoding:** Mergewatch saves the skin as UTF-16, the
+  encoding Rainmeter reads as Unicode. Keep that encoding when you save it, or
+  text with characters such as `·` might show as garbled text.
+
+The include file sets these variables:
+
+| Variable | What it sets |
+|---|---|
+| `statusFile` | The path to the feed |
+| `mergewatchExe` | The Mergewatch program that the title opens |
+| `backgroundImage` | illustro's background image, or nothing when illustro isn't installed |
+| `backgroundMode` | `3` to stretch the background image, or `2` for a solid color |
+| `backgroundColor` | The solid background color, as red, green, blue, and opacity |
+
+To build your own skin from scratch, read the feed directly. For its format,
+see [Feed format](#feed-format).
+
+## Restore the default skin
+
+To undo your changes, in Mergewatch, click **Settings**, then in **Features**,
+click **Restore default skin**. Mergewatch saves your copy as
+`Mergewatch.ini.bak` in the same folder, writes the default skin, and reloads
+it. Rainmeter doesn't list `.bak` files as skins.
+
+To get your copy back, rename `Mergewatch.ini.bak` to `Mergewatch.ini`, then
+refresh the skin. A second restore replaces the earlier `.bak` file.
+
+## Update the skin
+
+When Mergewatch updates, it keeps your skin. To get changes to the default
+skin from a newer version of Mergewatch, restore the default skin. For steps,
+see [Restore the default skin](#restore-the-default-skin).
+
+A skin from an early version of Mergewatch, before the include file, doesn't
+have the `@Include` line. For that skin, Settings shows **Update Rainmeter
+skin**. Clicking it saves your old copy as `Mergewatch.ini.bak` and installs
+the current default.
 
 ## Remove the skin
 
@@ -121,10 +196,10 @@ show as garbled text.
 
 ## Troubleshooting
 
-**Settings says "Rainmeter's skins folder wasn't found":** Mergewatch couldn't
-find the folder in `Rainmeter.ini` or in `Documents\Rainmeter\Skins`. Start
-Rainmeter one time to create the folder, then click **Install Rainmeter skin**
-again.
+**Rainmeter feed is unavailable in Settings:** Mergewatch didn't find
+Rainmeter or its skins folder. Install Rainmeter, start it one time, then
+click **Check again**. For details, see
+[If you don't have Rainmeter](#if-you-dont-have-rainmeter).
 
 **The skin shows only dashes:** The skin can't read the feed. Check these
 causes:
@@ -135,6 +210,8 @@ causes:
   now**.
 - Mergewatch isn't signed in, so it has no counts. Open Mergewatch and finish
   signing in.
+- The skin lost its `@Include` line, or it overrides `statusFile` with a wrong
+  path. Restore the default skin, or fix the line by hand.
 - The feed file doesn't exist. Make sure
   `%APPDATA%\dev.mergewatch.app\rainmeter\status.txt` exists. If it doesn't,
   turn the feed off and on again, then click **Save**.
@@ -143,14 +220,13 @@ causes:
 must be running, even if it's only in the tray, to keep the feed current. The
 **Updated** time shows when the last check finished.
 
-**Clicking the title doesn't open Mergewatch:** The skin points to the
-Mergewatch program it was installed from. If you moved or reinstalled
-Mergewatch somewhere else, click **Install Rainmeter skin** again.
+**Clicking the title doesn't open Mergewatch:** Mergewatch updates the path in
+the include file each time it starts. Start Mergewatch from its new location
+one time, then refresh the skin.
 
 ## Feed format
 
-To build your own skin, read the feed directly. The feed is UTF-8 text with one
-value per line, always in this order:
+The feed is UTF-8 text with one value per line, always in this order:
 
 ```ini
 [Mergewatch]

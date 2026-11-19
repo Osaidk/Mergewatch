@@ -57,17 +57,33 @@ pub async fn save_settings(app: AppHandle, engine: Eng<'_>, input: Value) -> Res
     Ok(view)
 }
 
-/// Writes the Rainmeter skin into Rainmeter's skins folder and asks Rainmeter to load it.
+/// Whether Rainmeter is installed and has a skins folder, and whether the skin is installed.
+/// Settings asks each time it opens, so Rainmeter installed later shows up there.
 #[tauri::command]
-pub async fn install_rainmeter_skin(app: AppHandle, engine: Eng<'_>) -> Result<Value, String> {
+pub fn rainmeter_status(app: AppHandle) -> Value {
+    use tauri::Manager;
+    let skins = feed::skins_dir(app.path().document_dir().ok());
+    feed::rainmeter_state(feed::rainmeter_exe().is_some(), skins.as_deref())
+}
+
+#[tauri::command]
+pub fn open_rainmeter_site(app: AppHandle) -> bool {
+    use tauri_plugin_opener::OpenerExt;
+    app.opener().open_url(feed::RAINMETER_SITE, None::<&str>).is_ok()
+}
+
+/// Installs the Rainmeter skin and asks Rainmeter to load it. Keeps the user's skin unless
+/// `restore` is set, in which case their copy is saved as Mergewatch.ini.bak first.
+#[tauri::command]
+pub async fn install_rainmeter_skin(app: AppHandle, engine: Eng<'_>, restore: Option<bool>) -> Result<Value, String> {
     use tauri::Manager;
     let Some(skins) = feed::skins_dir(app.path().document_dir().ok()) else {
-        return Ok(json!({ "ok": false, "error": "Rainmeter's skins folder wasn't found. Install Rainmeter first." }));
+        return Ok(json!({ "ok": false, "error": "Rainmeter's skins folder wasn't found. Install Rainmeter and start it one time, then try again." }));
     };
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let illustro = skins.join("illustro").join("@Resources").join("Background.png").is_file();
-    let text = feed::skin_ini(&feed::status_path(&engine.dir), &exe, illustro);
-    let path = feed::write_skin(&skins, &text).map_err(|e| format!("Could not write the skin: {e}"))?;
+    let file = feed::install(&skins, &feed::status_path(&engine.dir), &exe, restore.unwrap_or(false))
+        .map_err(|e| format!("Could not write the skin: {e}"))?;
+    let path = skins.join("Mergewatch").join("Mergewatch.ini");
     engine.update_tray();
     // Rainmeter finds new skins after a refresh, then loads this one.
     let loaded = match feed::rainmeter_exe() {
@@ -81,7 +97,12 @@ pub async fn install_rainmeter_skin(app: AppHandle, engine: Eng<'_>) -> Result<V
         .unwrap_or(false),
         None => false,
     };
-    Ok(json!({ "ok": true, "path": path.to_string_lossy(), "loaded": loaded }))
+    let file = match file {
+        feed::SkinFile::Created => "created",
+        feed::SkinFile::Kept => "kept",
+        feed::SkinFile::Replaced => "replaced",
+    };
+    Ok(json!({ "ok": true, "path": path.to_string_lossy(), "loaded": loaded, "file": file }))
 }
 
 #[tauri::command]
