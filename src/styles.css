@@ -360,8 +360,7 @@ button:focus-visible, .pr-title:focus-visible, .activity-item:focus-visible {
   gap: 8px;
   padding: 0 16px 0 10px;
   border-bottom: 1px solid var(--border-muted);
-  background: color-mix(in srgb, var(--subtle) 92%, transparent);
-  backdrop-filter: blur(8px);
+  background: var(--subtle);
 }
 .group-toggle {
   display: inline-flex;
@@ -554,13 +553,9 @@ kbd {
 .check-dot.success .dot { background: var(--green); }
 .check-dot.failure { color: var(--text); background: color-mix(in srgb, var(--red) 9%, var(--panel)); }
 .check-dot.failure .dot { background: var(--red); }
-.check-dot.pending .dot { border: 1.5px solid var(--amber); animation: check-pulse 1.6s ease-in-out infinite; }
+.check-dot.pending .dot { border: 2px solid var(--amber); }
 .check-dot.skipped .dot { border: 1.5px solid var(--faint); }
 .check-dot .label.flaky { margin-left: 0; line-height: 15px; padding: 0 6px; }
-@keyframes check-pulse { 50% { opacity: 0.35; } }
-@media (prefers-reduced-motion: reduce) {
-  .check-dot.pending .dot { animation: none; }
-}
 .checks-more { font-size: 11.5px; margin-left: 2px; }
 
 /* Approve and Review, on PRs you can review. */
@@ -796,7 +791,7 @@ dialog {
 }
 dialog[open] { animation: dialog-in 0.2s var(--ease); }
 @keyframes dialog-in { from { opacity: 0; transform: translateY(8px) scale(0.985); } }
-dialog::backdrop { background: var(--scrim); backdrop-filter: blur(3px); animation: fade-in 0.2s var(--ease); }
+dialog::backdrop { background: var(--scrim); animation: fade-in 0.2s var(--ease); }
 @keyframes fade-in { from { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) {
   dialog[open], dialog::backdrop, .menu, .toast { animation: none; }
@@ -865,20 +860,23 @@ dialog form { display: flex; flex-direction: column; max-height: calc(100vh - 50
   pointer-events: none;
 }
 .progress.on { opacity: 1; }
+/* The line moves only while the view updates, and with transform, which the GPU handles without
+   redrawing the page. An animation on the hidden line kept the window busy all the time. */
 .progress::before {
   content: "";
   position: absolute;
   top: 0;
   bottom: 0;
-  left: -40%;
+  left: 0;
   width: 40%;
   border-radius: 2px;
   background: linear-gradient(90deg, transparent, var(--accent) 30%, var(--accent) 70%, transparent);
-  animation: progress-slide 1.15s cubic-bezier(0.45, 0, 0.25, 1) infinite;
+  transform: translateX(-100%);
 }
+.progress.on::before { animation: progress-slide 1.15s cubic-bezier(0.45, 0, 0.25, 1) infinite; }
 @keyframes progress-slide {
-  from { left: -40%; }
-  to { left: 100%; }
+  from { transform: translateX(-100%); }
+  to { transform: translateX(250%); }
 }
 
 /* Status pill: a dot shows whether the view is updating, up to date, or failing. */
@@ -987,7 +985,7 @@ dialog form { display: flex; flex-direction: column; max-height: calc(100vh - 50
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .progress::before { animation: none; left: 0; width: 100%; opacity: 0.7; }
+  .progress::before, .progress.on::before { animation: none; transform: none; width: 100%; opacity: 0.7; }
   .status.pill.busy::before, .sk, .is-first-load :is(.chart, .balance-cols, .table-wrap, .heat-wrap, .metric-bars, .load-list) { animation: none; }
   .icon-btn.spinning svg { animation: none; }
 }
@@ -1136,8 +1134,7 @@ dialog form { display: flex; flex-direction: column; max-height: calc(100vh - 50
   height: 42px;
   padding: 0 16px 0 10px;
   border-bottom: 1px solid var(--border-muted);
-  background: color-mix(in srgb, var(--panel) 90%, transparent);
-  backdrop-filter: blur(8px);
+  background: var(--panel);
 }
 .side-toggle { display: inline-flex; align-items: center; gap: 6px; min-width: 0; padding: 4px; border: 0; border-radius: 6px; background: none; color: var(--text); white-space: nowrap; }
 .side-toggle h2 { font-size: 13px; font-weight: 600; }

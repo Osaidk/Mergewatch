@@ -227,6 +227,22 @@ as a video DRM module, ad-filter lists, and speech recognition, about 57 MB in
 all. Mergewatch uses none of them, so it starts WebView2 with
 `--disable-component-update`.
 
+The window redraws only when something changes. Nothing animates while it's
+idle: the progress line moves only during an update, running checks show a
+steady ring, and the status pill shows how long ago the last check was, with
+the countdown in its tooltip. Measured on Windows 11 on 2026-11-19 with the
+same account:
+
+| State | Memory | CPU per minute |
+|---|---|---|
+| Window open, idle | 143–151 MB | 0.7 seconds |
+| In the tray | 6 MB | 24 ms |
+| Started hidden at sign-in | 3.5 MB | Not measured |
+
+Before these fixes, an animation on the hidden progress line redrew the window
+about 60 times a second, and the open window used 8 seconds of CPU a minute
+and 179–187 MB.
+
 ## Keyboard shortcuts
 
 Shortcuts work when you're not typing in a field.

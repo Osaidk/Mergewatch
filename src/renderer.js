@@ -253,18 +253,26 @@ function setPill(node, text, tone) {
 function renderStatus() {
   if (!current) return;
   const { data, settings, polling, nextPollAt } = current;
-  $('account').textContent = data.viewer ? `${data.viewerName || data.viewer} · ${settings.host}` : settings.host;
-  $('account').title = data.viewer || '';
+  // This runs every second, so it writes only what changed and the window doesn't redraw for nothing.
+  const account = data.viewer ? `${data.viewerName || data.viewer} · ${settings.host}` : settings.host;
+  if ($('account').textContent !== account) $('account').textContent = account;
+  if ($('account').title !== (data.viewer || '')) $('account').title = data.viewer || '';
   const next = nextPollAt ? Math.max(0, Math.round((nextPollAt - Date.now()) / 1000)) : null;
   const status = $('status');
   if (polling || busy.prs) setPill(status, data.lastUpdated ? 'Updating…' : 'Loading pull requests…', 'busy');
   else if (data.error) setPill(status, next !== null ? `Update failed · retrying in ${next}s` : 'Update failed', 'error');
-  else if (data.lastUpdated) setPill(status, `Updated ${ago(data.lastUpdated)}${next !== null ? ` · next in ${next}s` : ''}`, 'ok');
+  // The countdown lives in the tooltip. Changing the visible text every second redrew the window
+  // every second; "Updated 2 minutes ago" changes once a minute.
+  else if (data.lastUpdated) setPill(status, `Updated ${ago(data.lastUpdated)}`, 'ok');
   else setPill(status, '', '');
-  status.title = data.rateLimit ? `GitHub points left: ${data.rateLimit.remaining} of ${data.rateLimit.limit}` : '';
+  const tip = [
+    next !== null && !data.error ? `Next check in ${next}s` : '',
+    data.rateLimit ? `GitHub points left: ${data.rateLimit.remaining} of ${data.rateLimit.limit}` : ''
+  ].filter(Boolean).join(' · ');
+  if (status.title !== tip) status.title = tip;
   const refresh = $('refresh');
-  refresh.disabled = polling;
-  refresh.classList.toggle('spinning', polling || busy.prs);
+  if (refresh.disabled !== !!polling) refresh.disabled = !!polling;
+  refresh.classList.toggle('spinning', !!(polling || busy.prs));
 }
 
 function renderError() {
