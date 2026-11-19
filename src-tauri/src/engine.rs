@@ -8,7 +8,7 @@ use crate::notify::Notifier;
 use crate::settings::{self, Settings};
 use crate::store::{self, PersistState, Snooze};
 use crate::time::{iso_from_ms, ms, now_iso, now_ms};
-use crate::{feed, flaky, merged, quiet, status, tray, usage, window};
+use crate::{flaky, merged, quiet, status, tray, usage, window};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -225,28 +225,15 @@ impl Engine {
         }
     }
 
-    /// The tray badge counts unread PRs that aren't snoozed or in a muted repository. Also
-    /// refreshes the Rainmeter feed when it's on.
+    /// The tray badge counts unread PRs that aren't snoozed or in a muted repository.
     pub fn update_tray(&self) {
-        let (count, feed_text) = {
+        let count = {
             let i = self.lock();
             let now = now_ms();
             let muted = |id: &str| i.data.prs.iter().any(|p| p.id == id && i.settings.muted_repos.contains(&p.repo));
-            let count = i.state.unread.keys().filter(|id| !snoozed_now(&i.state.snoozed, id, now) && !muted(id)).count();
-            let feed_text = (i.settings.features.rainmeter && i.data.last_updated.is_some()).then(|| {
-                let updated = chrono::DateTime::parse_from_rfc3339(i.data.last_updated.as_deref().unwrap_or(""))
-                    .map(|t| t.with_timezone(&chrono::Local).format("%-I:%M %p").to_string())
-                    .unwrap_or_default();
-                feed::status_text(&i.data.prs, &i.state.unread, &i.state.people, &updated, now)
-            });
-            (count, feed_text)
+            i.state.unread.keys().filter(|id| !snoozed_now(&i.state.snoozed, id, now) && !muted(id)).count()
         };
         tray::update(&self.app, count);
-        if let Some(text) = feed_text {
-            if let Err(e) = feed::write(&self.dir, &text) {
-                eprintln!("Could not write the Rainmeter feed: {e}");
-            }
-        }
     }
 
     // ---------- Polling ----------
@@ -864,11 +851,22 @@ impl Engine {
             let Some(pr) = i.data.prs.iter().find(|p| p.id == pr_id).cloned() else {
                 return json!({ "ok": false, "error": "That pull request is no longer in the list." });
             };
-            let own_only = !matches!(action, PrChange::Rerun(_) | PrChange::ResolveThread(_));
+            let own_only = !matches!(action, PrChange::Rerun(_) | PrChange::ResolveThread(_) | PrChange::Review { .. });
             if own_only && (pr.relation != "author" || !pr.viewer_can_update) {
                 return json!({ "ok": false, "error": "You can change only your own pull requests." });
             }
+            let viewer = i.data.viewer.clone().unwrap_or_default();
             let allowed = match &action {
+                // GitHub doesn't let you review your own PR, and asking for changes needs a reason.
+                PrChange::Review { event, body } => {
+                    pr.author != viewer
+                        && body.len() <= 65_536
+                        && match event.as_str() {
+                            "APPROVE" => true,
+                            "REQUEST_CHANGES" | "COMMENT" => !body.trim().is_empty(),
+                            _ => false,
+                        }
+                }
                 PrChange::Rerun(run) => pr.failed_checks.iter().any(|c| c.run_id == Some(*run)),
                 PrChange::ResolveThread(id) => pr.threads.iter().any(|t| &t.id == id && t.viewer_can_resolve),
                 PrChange::Retarget(base) => !base.is_empty() && base.len() <= 200 && !base.contains("..") && base.chars().all(|c| c.is_ascii_alphanumeric() || "-_./".contains(c)),
@@ -927,6 +925,10 @@ impl Engine {
                     github::rerun_failed(&host, &token, &pr.repo, run).await?;
                     Ok(json!({}))
                 }
+                PrChange::Review { event, body } => {
+                    github::submit_review(&host, &token, &pr.id, &event, &body, pr.head_oid.as_deref()).await?;
+                    Ok(json!({ "event": event }))
+                }
             }
         }
         .await;
@@ -957,4 +959,6 @@ pub enum PrChange {
     Retarget(String),
     ResolveThread(String),
     Rerun(i64),
+    /// event: APPROVE, REQUEST_CHANGES, or COMMENT.
+    Review { event: String, body: String },
 }

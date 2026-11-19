@@ -10,7 +10,6 @@
 <body>
   <header class="appbar">
     <div class="appbar-title">
-      <span class="brand"><img src="assets/icon.png" alt="" width="20" height="20">Mergewatch</span>
       <nav class="view-switch" role="tablist" aria-label="View">
         <button type="button" role="tab" data-view="prs" aria-selected="true">Pull requests</button>
         <button type="button" role="tab" data-view="analytics" aria-selected="false">Analytics</button>
@@ -208,6 +207,30 @@
         <span class="spacer"></span>
         <button class="btn" value="close">Close</button>
         <button id="standup-copy" type="button" class="btn primary">Copy</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="review-dialog" class="review-dialog" aria-labelledby="review-title">
+    <form method="dialog" id="review-form">
+      <div class="dialog-head">
+        <h2 id="review-title">Review pull request</h2>
+        <p class="review-pr" id="review-pr"></p>
+      </div>
+      <div class="dialog-body">
+        <span class="segmented review-kind" role="radiogroup" aria-label="Review">
+          <label><input type="radio" name="review-event" value="APPROVE" checked><span>Approve</span></label>
+          <label><input type="radio" name="review-event" value="COMMENT"><span>Comment</span></label>
+          <label><input type="radio" name="review-event" value="REQUEST_CHANGES"><span>Request changes</span></label>
+        </span>
+        <textarea id="review-body" class="review-body" rows="5" aria-label="Review comment" placeholder="Leave a comment (optional)"></textarea>
+        <small class="review-hint" id="review-hint">Approves the latest commit. If someone pushes first, GitHub turns the review down, and you can look again.</small>
+      </div>
+      <div class="dialog-foot">
+        <span id="review-status" class="test-result" aria-live="polite"></span>
+        <span class="spacer"></span>
+        <button class="btn" value="close">Cancel</button>
+        <button id="review-submit" type="submit" class="btn primary">Approve</button>
       </div>
     </form>
   </dialog>
@@ -479,19 +502,6 @@
               <small id="shortcut-note">Works in any app. Inside Mergewatch, <kbd>Ctrl</kbd>+<kbd>K</kbd> also opens it.</small>
             </span>
           </label>
-          <label class="check"><input type="checkbox" name="features.rainmeter"> Rainmeter feed <span class="tag">Extra</span></label>
-          <div class="row indent" id="rainmeter-row">
-            <span class="row-label"></span>
-            <span class="row-control">
-              <span class="button-row">
-                <button type="button" class="btn" id="rainmeter-install">Install Rainmeter skin</button>
-                <button type="button" class="btn" id="rainmeter-restore" hidden>Restore default skin</button>
-                <button type="button" class="btn" id="rainmeter-site" hidden>Get Rainmeter</button>
-                <button type="button" class="btn" id="rainmeter-recheck" hidden>Check again</button>
-              </span>
-              <small id="rainmeter-note" aria-live="polite">Counts from each check go to a file that a Rainmeter skin shows. Uses no extra GitHub requests.</small>
-            </span>
-          </div>
           <label class="check"><input type="checkbox" name="features.releases"> Release tracker <span class="tag">Extra</span></label>
           <small class="indent-note">Shows which merged pull requests reached a release or a deployment. Uses a few requests every 15 minutes.</small>
         </section>

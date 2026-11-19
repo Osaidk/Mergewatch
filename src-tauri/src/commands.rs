@@ -2,7 +2,7 @@
 
 use crate::engine::{Engine, PrChange};
 use crate::settings::{self, Settings};
-use crate::{feed, github, shortcut, store};
+use crate::{github, shortcut, store};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use tauri::{AppHandle, State};
@@ -30,9 +30,6 @@ pub async fn save_settings(app: AppHandle, engine: Eng<'_>, input: Value) -> Res
         next.switcher_shortcut = current.switcher_shortcut.clone();
         let _ = shortcut::apply(&app, &next);
     }
-    if !next.features.rainmeter {
-        feed::remove(&engine.dir);
-    }
     let host_changed = github::normalize_host(&next.host) != github::normalize_host(&current.host);
     {
         let mut i = engine.lock();
@@ -50,59 +47,11 @@ pub async fn save_settings(app: AppHandle, engine: Eng<'_>, input: Value) -> Res
         }
     }
     engine.save_settings_file(&next);
-    engine.update_tray(); // Writes the Rainmeter feed right away when it was just turned on.
+    engine.update_tray();
     engine.poll_now();
     let mut view = settings::public_view(&next, has_token);
     view["shortcutError"] = json!(shortcut_error);
     Ok(view)
-}
-
-/// Whether Rainmeter is installed and has a skins folder, and whether the skin is installed.
-/// Settings asks each time it opens, so Rainmeter installed later shows up there.
-#[tauri::command]
-pub fn rainmeter_status(app: AppHandle) -> Value {
-    use tauri::Manager;
-    let skins = feed::skins_dir(app.path().document_dir().ok());
-    feed::rainmeter_state(feed::rainmeter_exe().is_some(), skins.as_deref())
-}
-
-#[tauri::command]
-pub fn open_rainmeter_site(app: AppHandle) -> bool {
-    use tauri_plugin_opener::OpenerExt;
-    app.opener().open_url(feed::RAINMETER_SITE, None::<&str>).is_ok()
-}
-
-/// Installs the Rainmeter skin and asks Rainmeter to load it. Keeps the user's skin unless
-/// `restore` is set, in which case their copy is saved as Mergewatch.ini.bak first.
-#[tauri::command]
-pub async fn install_rainmeter_skin(app: AppHandle, engine: Eng<'_>, restore: Option<bool>) -> Result<Value, String> {
-    use tauri::Manager;
-    let Some(skins) = feed::skins_dir(app.path().document_dir().ok()) else {
-        return Ok(json!({ "ok": false, "error": "Rainmeter's skins folder wasn't found. Install Rainmeter and start it one time, then try again." }));
-    };
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let file = feed::install(&skins, &feed::status_path(&engine.dir), &exe, restore.unwrap_or(false))
-        .map_err(|e| format!("Could not write the skin: {e}"))?;
-    let path = skins.join("Mergewatch").join("Mergewatch.ini");
-    engine.update_tray();
-    // Rainmeter finds new skins after a refresh, then loads this one.
-    let loaded = match feed::rainmeter_exe() {
-        Some(rm) => tauri::async_runtime::spawn_blocking(move || {
-            let run = |args: &[&str]| std::process::Command::new(&rm).args(args).status().is_ok_and(|s| s.success());
-            let refreshed = run(&["!RefreshApp"]);
-            std::thread::sleep(std::time::Duration::from_secs(2));
-            refreshed && run(&["!ActivateConfig", "Mergewatch", "Mergewatch.ini"])
-        })
-        .await
-        .unwrap_or(false),
-        None => false,
-    };
-    let file = match file {
-        feed::SkinFile::Created => "created",
-        feed::SkinFile::Kept => "kept",
-        feed::SkinFile::Replaced => "replaced",
-    };
-    Ok(json!({ "ok": true, "path": path.to_string_lossy(), "loaded": loaded, "file": file }))
 }
 
 #[tauri::command]
@@ -138,6 +87,11 @@ pub async fn retarget(engine: Eng<'_>, pr_id: String, base: String) -> Result<Va
 #[tauri::command]
 pub async fn resolve_thread(engine: Eng<'_>, pr_id: String, thread_id: String) -> Result<Value, String> {
     Ok(engine.change_pr(&pr_id, PrChange::ResolveThread(thread_id)).await)
+}
+
+#[tauri::command]
+pub async fn submit_review(engine: Eng<'_>, pr_id: String, event: String, body: Option<String>) -> Result<Value, String> {
+    Ok(engine.change_pr(&pr_id, PrChange::Review { event, body: body.unwrap_or_default() }).await)
 }
 
 #[tauri::command]

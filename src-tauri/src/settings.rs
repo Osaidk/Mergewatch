@@ -89,7 +89,6 @@ pub struct Features {
     pub since_review: bool,
     pub stacked: bool,
     pub quick_switcher: bool,
-    pub rainmeter: bool,
     pub releases: bool,
 }
 
@@ -105,7 +104,6 @@ impl Default for Features {
             since_review: true,
             stacked: true,
             quick_switcher: true,
-            rainmeter: false,
             releases: false,
         }
     }
@@ -406,7 +404,7 @@ mod tests {
     fn features_merge_and_extras_start_off() {
         let d = Settings::default();
         assert!(d.features.threads && d.features.quick_switcher);
-        assert!(!d.features.rainmeter && !d.features.releases);
+        assert!(!d.features.releases);
         assert!(d.include_review_requests);
         let (s, _) = apply_form(&d, &json!({
             "features": { "threads": false, "releases": true, "bogus": true },

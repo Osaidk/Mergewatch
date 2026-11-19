@@ -506,36 +506,50 @@ const checkDetails = new Map();
 
 const openCheck = (pr, c) => window.api.openPr(c.url || `${pr.url}/checks`).then((ok) => ok || window.api.openPr(`${pr.url}/checks`));
 
-/** Failed checks on the latest commit, each linking to its run. */
+const CHECK_ORDER = { FAILURE: 0, PENDING: 1, SUCCESS: 2, SKIPPED: 3 };
+const CHECK_WORD = { FAILURE: 'Failed', PENDING: 'Running', SUCCESS: 'Passed', SKIPPED: 'Skipped' };
+const CHECKS_SHOWN = 8;
+const checksExpanded = new Set(); // PRs whose full check list is showing.
+
+/** Every check on the latest commit as a dot and its name: green for passed, red for failed,
+ *  a ring for running or skipped. Failures come first. */
 function checksLine(pr) {
   const failed = pr.failedChecks || [];
-  if (!failed.length) return null;
-  const shown = failed.slice(0, 4);
-  const more = failed.length - shown.length;
-  const links = [];
-  shown.forEach((c, i) => {
-    if (i) links.push(document.createTextNode(', '));
-    links.push(el('button', {
-      class: 'check-link', type: 'button', text: c.name,
-      title: 'Open this check run on GitHub',
+  // Data saved before the full check list existed has only the failures.
+  const all = pr.checks?.length ? pr.checks : failed.map((c) => ({ name: c.name, state: 'FAILURE', url: c.url }));
+  const checks = [...all].sort((a, b) => (CHECK_ORDER[a.state] ?? 9) - (CHECK_ORDER[b.state] ?? 9));
+  if (!checks.length && !failed.length) return null;
+  const expanded = checksExpanded.has(pr.id);
+  const shown = expanded ? checks : checks.slice(0, CHECKS_SHOWN);
+  const flaky = new Map(failed.map((c) => [c.name, c.flaky]));
+  const links = shown.map((c) => {
+    const state = (c.state || 'PENDING').toLowerCase();
+    const times = flaky.get(c.name) || 0;
+    return el('button', {
+      class: `check-dot ${state}`, type: 'button',
+      title: `${CHECK_WORD[c.state] || c.state}: ${c.name}. Open on GitHub.`,
       // Runs hosted outside GitHub open the PR's Checks tab instead.
       onclick: () => openCheck(pr, c)
-    }));
-    if (feature('ciDetails') && c.flaky > 0) {
-      links.push(el('span', {
+    }, [
+      el('span', { class: 'dot', 'aria-hidden': 'true' }),
+      el('span', { class: 'name', text: c.name }),
+      feature('ciDetails') && c.state === 'FAILURE' && times > 0 ? el('span', {
         class: 'label flaky', text: 'flaky',
-        title: `This check failed and then passed on the same commit ${c.flaky} time${c.flaky === 1 ? '' : 's'} in the last 30 days. Re-running it might be enough.`
-      }));
-    }
+        title: `This check failed and then passed on the same commit ${times} time${times === 1 ? '' : 's'} in the last 30 days. Re-running it might be enough.`
+      }) : null
+    ]);
   });
-  if (more > 0) {
-    links.push(document.createTextNode(', '));
-    links.push(el('button', { class: 'check-link', type: 'button', text: `${more} more`, onclick: () => window.api.openPr(`${pr.url}/checks`) }));
+  if (checks.length > CHECKS_SHOWN) {
+    links.push(el('button', {
+      class: 'text-btn checks-more', type: 'button', 'aria-expanded': String(expanded),
+      text: expanded ? 'Show less' : `${checks.length - CHECKS_SHOWN} more`,
+      onclick: () => { if (expanded) checksExpanded.delete(pr.id); else checksExpanded.add(pr.id); renderList(); }
+    }));
   }
   const key = `${pr.id}|${pr.headOid}`;
   const open = checkOpen.has(key);
   const tools = [];
-  if (feature('ciDetails')) {
+  if (feature('ciDetails') && failed.length) {
     tools.push(el('button', {
       class: 'text-btn details-toggle', type: 'button', 'aria-expanded': String(open),
       text: open ? 'Hide details' : 'Details',
@@ -550,7 +564,8 @@ function checksLine(pr) {
       }));
     }
   }
-  const line = el('div', { class: 'pr-checks' }, [icon('x'), document.createTextNode(`Failed check${failed.length === 1 ? '' : 's'}: `), ...links, ...tools]);
+  const passed = checks.filter((c) => c.state === 'SUCCESS').length;
+  const line = el('div', { class: 'pr-checks', role: 'group', 'aria-label': `Checks: ${passed} of ${checks.length} passed` }, [...links, ...tools]);
   if (!open) return line;
   return el('div', {}, [line, checkPanel(pr, key)]);
 }
@@ -678,6 +693,93 @@ async function setDraft(pr, draft) {
   else toast(`Could not change #${pr.number}: ${r.error}`, 'error');
 }
 
+// ---------- Reviews ----------
+
+const viewerLogin = () => String(current?.data?.viewer || '').toLowerCase();
+
+/** Whether you can review this PR from here: someone else's PR, and not already approved by
+ *  you on its latest commit. */
+function canReview(pr) {
+  if (!current?.data?.viewer || pr.author.toLowerCase() === viewerLogin()) return false;
+  return !youApproved(pr);
+}
+
+/** Your approval on the PR's latest commit, if any. */
+function youApproved(pr) {
+  const mine = (pr.reviews || []).filter((r) => r.author.toLowerCase() === viewerLogin() && r.state !== 'COMMENTED');
+  const last = mine[mine.length - 1];
+  return last?.state === 'APPROVED' && (!last.commitOid || !pr.headOid || last.commitOid === pr.headOid);
+}
+
+let reviewFor = null;
+
+const REVIEW_TEXT = {
+  APPROVE: { button: 'Approve', placeholder: 'Leave a comment (optional)', hint: 'Approves the latest commit. If someone pushes first, GitHub turns the review down, and you can look again.' },
+  COMMENT: { button: 'Comment', placeholder: 'Write a comment', hint: 'Posts a general comment without approving or asking for changes.' },
+  REQUEST_CHANGES: { button: 'Request changes', placeholder: 'Say what needs to change', hint: 'Blocks merging until you approve or dismiss your review. A comment is required.' }
+};
+
+function reviewEvent() {
+  return $('review-form').elements['review-event'].value;
+}
+
+function updateReviewForm() {
+  const t = REVIEW_TEXT[reviewEvent()];
+  const body = $('review-body');
+  body.placeholder = t.placeholder;
+  $('review-hint').textContent = t.hint;
+  const submit = $('review-submit');
+  submit.textContent = t.button;
+  submit.disabled = reviewEvent() !== 'APPROVE' && !body.value.trim();
+}
+
+/** Opens the review dialog for a PR. event picks the starting choice. */
+function openReview(pr, event = 'APPROVE') {
+  reviewFor = pr;
+  const f = $('review-form');
+  f.elements['review-event'].value = event;
+  $('review-body').value = '';
+  $('review-pr').textContent = `${pr.repo.split('/').pop()} #${pr.number} · ${pr.title}`;
+  $('review-status').textContent = '';
+  $('review-status').className = 'test-result';
+  updateReviewForm();
+  $('review-dialog').showModal();
+  (event === 'APPROVE' ? $('review-submit') : $('review-body')).focus();
+}
+
+$('review-form').addEventListener('input', updateReviewForm);
+$('review-form').addEventListener('submit', async (e) => {
+  if (e.submitter?.value === 'close') return;
+  e.preventDefault();
+  const pr = reviewFor;
+  if (!pr) return;
+  const event = reviewEvent();
+  const submit = $('review-submit');
+  submit.disabled = true;
+  $('review-status').textContent = 'Sending…';
+  const r = await window.api.submitReview(pr.id, event, $('review-body').value).catch((err) => ({ ok: false, error: String(err) }));
+  if (!r.ok) {
+    $('review-status').textContent = r.error;
+    $('review-status').className = 'test-result fail';
+    updateReviewForm();
+    return;
+  }
+  $('review-dialog').close();
+  toast({ APPROVE: `Approved #${pr.number}.`, COMMENT: `Commented on #${pr.number}.`, REQUEST_CHANGES: `Asked for changes on #${pr.number}.` }[event]);
+});
+
+/** Approve and other review buttons, on PRs you can review. */
+function reviewActions(pr) {
+  if (youApproved(pr) && pr.author.toLowerCase() !== viewerLogin()) {
+    return el('div', { class: 'pr-actions' }, [el('span', { class: 'you-approved' }, [icon('check'), document.createTextNode('You approved')])]);
+  }
+  if (!canReview(pr)) return null;
+  return el('div', { class: 'pr-actions' }, [
+    el('button', { class: 'act-btn approve', type: 'button', title: 'Approve this pull request on GitHub', onclick: () => openReview(pr, 'APPROVE') }, [icon('check'), document.createTextNode('Approve')]),
+    el('button', { class: 'act-btn', type: 'button', title: 'Comment or ask for changes', onclick: () => openReview(pr, 'COMMENT') }, [icon('comment'), document.createTextNode('Review')])
+  ]);
+}
+
 let selectedId = null; // The PR picked with J and K.
 let flash = { id: null, until: 0 }; // The PR opened from a notification, highlighted briefly.
 
@@ -726,6 +828,11 @@ function openMenu(button, pr) {
     items.push(pr.isDraft
       ? action('Mark ready for review', () => setDraft(pr, false))
       : action('Convert to draft', () => setDraft(pr, true)));
+    items.push(el('div', { class: 'menu-sep' }));
+  }
+  if (canReview(pr)) {
+    items.push(action('Approve…', () => openReview(pr, 'APPROVE')));
+    items.push(action('Request changes…', () => openReview(pr, 'REQUEST_CHANGES')));
     items.push(el('div', { class: 'menu-sep' }));
   }
   items.push(action('Copy link', async () => {
@@ -852,7 +959,8 @@ function row(pr) {
 
   const side = el('div', { class: 'pr-side' }, [
     blockedChip(pr),
-    ci ? el('span', { class: `side-item ci ${ci.cls}`, title: ci.label }, [icon(ci.icon, ci.label)]) : null,
+    // The check dots under the title replace the summary icon when there are checks to show.
+    ci && !pr.checks?.length && !pr.failedChecks?.length ? el('span', { class: `side-item ci ${ci.cls}`, title: ci.label }, [icon(ci.icon, ci.label)]) : null,
     el('span', { class: 'side-item', title: `${pr.commentCount} comment${pr.commentCount === 1 ? '' : 's'}` }, [
       icon('comment'), document.createTextNode(String(pr.commentCount))
     ]),
@@ -882,9 +990,10 @@ function row(pr) {
         ...labels
       ]),
       meta,
+      checksLine(pr),
       reviewSummary(pr),
       branchLine(pr),
-      checksLine(pr)
+      reviewActions(pr)
     ]),
     side
   ]);
@@ -1729,7 +1838,6 @@ function updateSettingsHints() {
     ? 'Stored encrypted in your system keychain.'
     : 'No system keychain is available, so the token is stored unencrypted.';
   $('shortcut-row').hidden = !form.elements['features.quickSwitcher'].checked;
-  renderRainmeter();
   const v = Number(form.elements.intervalSeconds.value);
   $('interval-note').textContent = v && v < 60
     ? `Intervals under 60 seconds use more API requests. Range: ${s.minInterval}–${s.maxInterval}.`
@@ -1811,11 +1919,9 @@ function openSettings() {
   renderMuted();
   $('test-result').textContent = '';
   $('test-result').className = 'test-result';
-  rainmeterNote = null;
   updateSettingsHints();
   renderUsage();
   $('settings').showModal();
-  checkRainmeter();
 }
 
 function readForm() {
@@ -1898,83 +2004,6 @@ function renderMuted() {
   ])));
 }
 
-// ---------- Rainmeter ----------
-// Settings asks whether Rainmeter is installed each time it opens and when the window gets focus
-// again, so installing Rainmeter later turns the setup on without restarting Mergewatch.
-
-let rainmeter = null; // { state: 'ready' | 'notStarted' | 'missing', skinInstalled, skinOutdated }
-let rainmeterNote = null; // [text, failed] from the last install, shown until Settings reopens.
-
-async function checkRainmeter() {
-  rainmeter = await window.api.rainmeterStatus().catch(() => null);
-  renderRainmeter();
-}
-
-function rainmeterHint(r) {
-  if (r.state === 'missing') return "Rainmeter isn't installed. To show your counts on the desktop, install Rainmeter, start it one time, then select Check again.";
-  if (r.state === 'notStarted') return "Rainmeter is installed but hasn't made its skins folder yet. Start Rainmeter one time, then select Check again.";
-  if (r.skinOutdated) return 'An earlier version of the skin is installed. Updating saves your copy as Mergewatch.ini.bak.';
-  if (r.skinInstalled) return 'The skin is installed, and your changes to it are kept. Restoring the default saves your copy as Mergewatch.ini.bak.';
-  return 'Counts from each check go to a file that a Rainmeter skin shows. Uses no extra GitHub requests.';
-}
-
-function renderRainmeter() {
-  const box = form.elements['features.rainmeter'];
-  const r = rainmeter || { state: 'ready' }; // Until the answer arrives, block nothing.
-  const ready = r.state === 'ready';
-  // Without Rainmeter, nothing would read the feed, so it stays off. A feed that's already on
-  // can still be turned off.
-  box.disabled = !ready && !box.checked;
-  $('rainmeter-row').hidden = ready && !box.checked;
-  const install = $('rainmeter-install');
-  install.hidden = !ready;
-  install.textContent = !r.skinInstalled ? 'Install Rainmeter skin' : r.skinOutdated ? 'Update Rainmeter skin' : 'Load skin in Rainmeter';
-  $('rainmeter-restore').hidden = !ready || !r.skinInstalled || r.skinOutdated;
-  $('rainmeter-site').hidden = r.state !== 'missing';
-  $('rainmeter-recheck').hidden = ready;
-  const note = $('rainmeter-note');
-  const [text, failed] = rainmeterNote || [rainmeterHint(r), false];
-  note.className = failed ? 'fail-note' : '';
-  note.textContent = text;
-}
-
-async function installRainmeter(restore) {
-  const buttons = [$('rainmeter-install'), $('rainmeter-restore')];
-  buttons.forEach((b) => (b.disabled = true));
-  rainmeterNote = ['Installing…', false];
-  renderRainmeter();
-  // The feed must be on for the skin to show anything, so save that first.
-  if (!current.settings.features.rainmeter) {
-    form.elements['features.rainmeter'].checked = true;
-    await window.api.saveSettings({ ...readForm(), features: { ...readForm().features, rainmeter: true } });
-  }
-  const r = await window.api.installRainmeterSkin(restore).catch((err) => ({ ok: false, error: String(err) }));
-  buttons.forEach((b) => (b.disabled = false));
-  if (!r.ok) {
-    rainmeterNote = [r.error, true];
-  } else {
-    const what = {
-      created: 'Installed the skin',
-      kept: 'Kept your skin and updated its settings',
-      replaced: restore ? 'Restored the default skin and saved your copy as Mergewatch.ini.bak' : 'Updated the skin and saved your old copy as Mergewatch.ini.bak'
-    }[r.file] || 'Installed the skin';
-    rainmeterNote = [r.loaded
-      ? `${what}, then loaded it in Rainmeter.`
-      : `${what}. To show it, open Rainmeter, select Refresh all, then load Mergewatch.ini.`, false];
-  }
-  await checkRainmeter();
-}
-
-$('rainmeter-install').addEventListener('click', () => installRainmeter(false));
-$('rainmeter-restore').addEventListener('click', () => installRainmeter(true));
-$('rainmeter-site').addEventListener('click', () => window.api.openRainmeterSite());
-$('rainmeter-recheck').addEventListener('click', () => {
-  rainmeterNote = null;
-  checkRainmeter();
-});
-window.addEventListener('focus', () => {
-  if ($('settings').open) checkRainmeter();
-});
 $('cancel').addEventListener('click', () => $('settings').close());
 
 // ---------- Wiring ----------

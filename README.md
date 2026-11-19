@@ -48,8 +48,17 @@ show a warning the first time someone opens the app.
   approved.
 - **Stale PRs:** PRs with no activity for a set number of days are labeled and
   have their own tab.
-- **Failed checks:** A row lists the checks that failed on the latest commit.
-  Select a check to open its run on GitHub.
+- **Checks:** Under each title, every check on the latest commit shows as a dot
+  and its name: green when it passed, red when it failed, and a ring while it
+  runs or when it was skipped. Failures come first. Select a check to open its
+  run on GitHub. Rows with many checks show the first 8 and a **more** button.
+- **Approve and review:** On a PR that someone else opened, **Approve** opens a
+  short form where you can add a comment and approve. **Review** opens the same
+  form to comment or request changes; a request for changes needs a comment.
+  The row's **⋯** menu has the same choices. Mergewatch pins the review to the
+  commit you saw, so GitHub turns it down if someone pushed since the last
+  check. After you approve, the row shows **You approved** until a new commit
+  arrives.
 - **Review age:** **Waiting on** shows how long each reviewer has had your
   request, such as `Waiting on Sam Lee for 5 days`.
 - **Ask again:** After you push to a PR, reviewers who requested changes or
@@ -123,8 +132,7 @@ full text appears when you hover over them.
 ## Unblocking tools
 
 These features target the usual reasons a PR stalls. Each one can be turned off
-in **Settings** > **Features**. Two extras, the Rainmeter feed and the release
-tracker, start off.
+in **Settings** > **Features**. One extra, the release tracker, starts off.
 
 - **Conflicts and out-of-date branches:** A PR whose branch conflicts with its
   base shows **Resolve on GitHub**, which opens GitHub's conflict editor. A
@@ -172,17 +180,6 @@ tracker, start off.
   **Ctrl+C** to copy its link, **Alt+S** to snooze it for 1 hour, or **Alt+M**
   to mark it as read. Opened from another app, the window goes back to the tray
   when you're done. To use a different shortcut, change it in **Settings**.
-- **Rainmeter feed (extra):** After each check, Mergewatch writes counts to a
-  small file: your turn, failing checks, ready to merge, waiting on review,
-  unread, and the PR that has waited longest for a review. **Install Rainmeter
-  skin** in **Settings** adds the default skin, styled like Rainmeter's illustro
-  skins, and loads it. After that, the skin is yours to change; Mergewatch
-  doesn't overwrite it unless you select **Restore default skin**. Select the
-  skin's title to open Mergewatch. The feed sends no GitHub requests. Without
-  Rainmeter, the option is unavailable, and Settings links to Rainmeter's
-  website; after you install Rainmeter, set up the skin from **Settings**. For
-  setup, customization, and troubleshooting, see
-  [Mergewatch for Rainmeter](docs/rainmeter.md).
 - **Release tracker (extra):** Each entry in the **Merged** list shows the first
   release that contains it, such as **Released in v1.2**, and the environments
   whose latest successful deployment contains it, such as **Live on
@@ -259,7 +256,7 @@ Shortcuts work when you're not typing in a field.
 | **Quiet hours** | Hours, and optionally whole weekends, when notifications are held for one summary. |
 | **Usage** | Read-only. Requests sent in the last hour and the last 24 hours, by purpose, and GitHub's points left this hour. Counts restart when the app restarts. |
 | **Show my rank in each repository** | Shows or hides ranks in **Where you work**. |
-| **Features** | Turns each tool in [Unblocking tools](#unblocking-tools) on or off, sets the quick switcher's shortcut, and installs, loads, or restores the Rainmeter skin. The Rainmeter feed and the release tracker start off; the rest start on. The Rainmeter feed is unavailable until Rainmeter is installed. |
+| **Features** | Turns each tool in [Unblocking tools](#unblocking-tools) on or off, and sets the quick switcher's shortcut. The release tracker starts off; the rest start on. |
 | **Muted repositories** | Repositories you muted from a row's menu. Appears when there are any. **Unmute** takes effect right away. |
 | **Start when I sign in** | Starts the app in the tray when you sign in to your computer. |
 | **Keep running in the tray when the window closes** | Closing the window leaves the app in the tray. To quit, use the tray menu. |
@@ -271,9 +268,6 @@ Shortcuts work when you're not typing in a field.
 | Settings, history, analytics cache | `%APPDATA%\dev.mergewatch.app` | `~/Library/Application Support/dev.mergewatch.app` | `~/.local/share/dev.mergewatch.app` |
 | Web view data | `%LOCALAPPDATA%\dev.mergewatch.app\EBWebView` | Managed by macOS | `~/.local/share/dev.mergewatch.app` |
 | Saved access token | Windows Credential Manager | Keychain | Secret Service |
-| Rainmeter feed, when on | `%APPDATA%\dev.mergewatch.app\rainmeter\status.txt` | Not available | Not available |
-| Rainmeter skin, after you install it | `Mergewatch\Mergewatch.ini` in Rainmeter's skins folder. Yours to change. | Not available | Not available |
-| Rainmeter skin's computer-specific settings | `Mergewatch\@Resources\Mergewatch.inc` in Rainmeter's skins folder. Mergewatch keeps it up to date. | Not available | Not available |
 
 ## How analytics are counted
 
@@ -368,6 +362,33 @@ macOS, or `~/.cache/mergewatch` on Linux. To choose another folder, set
 `CARGO_TARGET_DIR`. The build also leaves the installers in
 `target\release\bundle` in that folder.
 
+## Change the icons
+
+The app and tray icons come from the SVG files in `src-tauri/icons/source/`.
+After you edit them, generate the icons again.
+
+To make the app icons, follow these steps:
+
+1. From the project folder, run this command. It writes every size to a
+   temporary folder:
+
+   ```bash
+   npx tauri icon src-tauri/icons/source/icon.svg -o icon-out
+   ```
+
+2. Copy `32x32.png`, `64x64.png`, `128x128.png`, `128x128@2x.png`, `icon.png`,
+   `icon.ico`, and `icon.icns` from `icon-out` to `src-tauri/icons`.
+3. Delete the `icon-out` folder. The other files in it are for mobile and the
+   Microsoft Store, which Mergewatch doesn't use.
+
+To make the tray icons, run these commands, then copy each `32x32.png` to
+`src-tauri/icons` as `tray.png` and `tray-unread.png`:
+
+```bash
+npx tauri icon src-tauri/icons/source/icon.svg -o tray-out -p 32
+npx tauri icon src-tauri/icons/source/tray-unread.svg -o tray-unread-out -p 32
+```
+
 ## Run the tests
 
 To run the Rust and JavaScript tests, run this command:
@@ -429,10 +450,8 @@ they're set.
 - `src-tauri/src/merged.rs`: The Merged list's window and order.
 - `src-tauri/src/settings.rs`, `store.rs`, `usage.rs`, `quiet.rs`: Settings,
   saved state, the request counter, and quiet hours.
-- `src-tauri/src/feed.rs`: The Rainmeter feed and skin.
-- `rainmeter/Mergewatch/Mergewatch.ini`: The default Rainmeter skin, built into
-  the app.
-- `docs/rainmeter.md`: Setting up and customizing the Rainmeter skin.
+- `src-tauri/icons/source/`: The app icon and the tray icon with its unread
+  dot, as SVG. To change the icons, see [Change the icons](#change-the-icons).
 - `scripts/run.js`: Runs Tauri and Cargo with the build output outside the
   project, and copies installers into `dist`.
 - `test/`: JavaScript tests for analytics. Rust tests sit next to the code.

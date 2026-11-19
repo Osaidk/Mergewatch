@@ -1,7 +1,7 @@
 //! GitHub API access for github.com and GitHub Enterprise Server. The PR list uses one GraphQL
 //! request per check. Every request that reaches GitHub is counted by purpose.
 
-use crate::model::{BranchRules, Comment, FailedCheck, MergedPr, Pr, Review, Thread};
+use crate::model::{BranchRules, Check, Comment, FailedCheck, MergedPr, Pr, Review, Thread};
 use crate::usage;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -318,6 +318,37 @@ pub fn failed_checks(rollup: &Value) -> Vec<FailedCheck> {
     out
 }
 
+/// Every check on the latest commit, in GitHub's order. A name that appears twice, such as a
+/// check run again, keeps its last state.
+pub fn checks(rollup: &Value) -> Vec<Check> {
+    let mut out: Vec<Check> = Vec::new();
+    for c in rollup["contexts"]["nodes"].as_array().into_iter().flatten() {
+        let (name, state, url) = if c["__typename"] == "CheckRun" {
+            let state = match (c["status"].as_str(), c["conclusion"].as_str()) {
+                (Some("COMPLETED"), Some(st)) if FAILED_CHECK.contains(&st) => "FAILURE",
+                (Some("COMPLETED"), Some("SKIPPED" | "NEUTRAL" | "STALE")) => "SKIPPED",
+                (Some("COMPLETED"), _) => "SUCCESS",
+                _ => "PENDING",
+            };
+            (c["name"].as_str(), state, c["detailsUrl"].as_str())
+        } else {
+            let state = match c["state"].as_str() {
+                Some("SUCCESS") => "SUCCESS",
+                Some(st) if FAILED_CHECK.contains(&st) => "FAILURE",
+                _ => "PENDING",
+            };
+            (c["context"].as_str(), state, c["targetUrl"].as_str())
+        };
+        let Some(name) = name else { continue };
+        let check = Check { name: name.to_string(), state: state.to_string(), url: url.map(str::to_string) };
+        match out.iter_mut().find(|x| x.name == check.name) {
+            Some(existing) => *existing = check,
+            None => out.push(check),
+        }
+    }
+    out
+}
+
 /// Each check's state on the latest commit: SUCCESS, FAILURE, or PENDING. Skipped and neutral
 /// checks count as passing.
 pub fn check_states(rollup: &Value) -> BTreeMap<String, String> {
@@ -458,6 +489,7 @@ pub fn normalize_pr(node: &Value, relation: &str) -> Pr {
         code_owners,
         threads: open_threads(node),
         check_states: check_states(rollup),
+        checks: checks(rollup),
         additions: node["additions"].as_i64().unwrap_or(0),
         deletions: node["deletions"].as_i64().unwrap_or(0),
         changed_files: node["changedFiles"].as_i64().unwrap_or(0),
@@ -592,6 +624,18 @@ const RESOLVE_THREAD: &str = r#"
 mutation($id: ID!) { resolveReviewThread(input: { threadId: $id }) { thread { id isResolved } } }"#;
 const RETARGET: &str = r#"
 mutation($pr: ID!, $base: String!) { updatePullRequest(input: { pullRequestId: $pr, baseRefName: $base }) { pullRequest { id baseRefName } } }"#;
+
+const REVIEW: &str = r#"
+mutation($pr: ID!, $event: PullRequestReviewEvent!, $body: String, $commit: GitObjectID) {
+  addPullRequestReview(input: { pullRequestId: $pr, event: $event, body: $body, commitOID: $commit }) { pullRequestReview { id state } }
+}"#;
+
+/// Submits a review: APPROVE, REQUEST_CHANGES, or COMMENT. commit pins the review to the commit
+/// the user saw, so GitHub refuses it when someone pushed since the last check.
+pub async fn submit_review(host: &str, token: &str, pr_id: &str, event: &str, body: &str, commit: Option<&str>) -> Result<(), GhError> {
+    let body = if body.trim().is_empty() { Value::Null } else { json!(body) };
+    graphql(host, token, REVIEW, json!({ "pr": pr_id, "event": event, "body": body, "commit": commit }), "action", true).await.map(|_| ())
+}
 
 pub async fn resolve_thread(host: &str, token: &str, thread_id: &str) -> Result<(), GhError> {
     graphql(host, token, RESOLVE_THREAD, json!({ "id": thread_id }), "action", true).await.map(|_| ())
@@ -842,6 +886,22 @@ mod tests {
         assert_eq!(actions_ids("https://gh/o/r/actions/runs/1333444/job/2884858"), (Some(1333444), Some(2884858)));
         assert_eq!(actions_ids("https://gh/o/r/actions/runs/12/jobs/34?pr=1"), (Some(12), Some(34)));
         assert_eq!(actions_ids("https://ci.example.edu/job/build/7"), (None, None));
+    }
+
+    #[test]
+    fn checks_keep_order_and_last_state() {
+        let rollup = json!({ "contexts": { "nodes": [
+            { "__typename": "CheckRun", "name": "build", "status": "COMPLETED", "conclusion": "FAILURE", "detailsUrl": "https://gh/1" },
+            { "__typename": "CheckRun", "name": "lint", "status": "COMPLETED", "conclusion": "SKIPPED" },
+            { "__typename": "CheckRun", "name": "test", "status": "IN_PROGRESS" },
+            { "__typename": "StatusContext", "context": "ci/jenkins", "state": "SUCCESS", "targetUrl": "https://ci/2" },
+            { "__typename": "CheckRun", "name": "build", "status": "COMPLETED", "conclusion": "SUCCESS", "detailsUrl": "https://gh/3" }
+        ] } });
+        let got: Vec<(String, String)> = checks(&rollup).into_iter().map(|c| (c.name, c.state)).collect();
+        let want = [("build", "SUCCESS"), ("lint", "SKIPPED"), ("test", "PENDING"), ("ci/jenkins", "SUCCESS")];
+        assert_eq!(got, want.map(|(a, b)| (a.to_string(), b.to_string())));
+        assert_eq!(checks(&rollup)[0].url.as_deref(), Some("https://gh/3"));
+        assert!(checks(&Value::Null).is_empty());
     }
 
     #[test]

@@ -76,6 +76,16 @@ pub struct Blocked {
     pub reason: String,
 }
 
+/// One check on the latest commit. state: SUCCESS, FAILURE, PENDING, or SKIPPED (skipped,
+/// neutral, or stale).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Check {
+    pub name: String,
+    pub state: String,
+    pub url: Option<String>,
+}
+
 /// A reviewer to ask again after a push: login and GraphQL node ID.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
@@ -122,6 +132,8 @@ pub struct Pr {
     /// Check name to state on the latest commit: SUCCESS, FAILURE, or PENDING. Kept in the engine.
     #[serde(skip)]
     pub check_states: BTreeMap<String, String>,
+    /// Every check on the latest commit, in GitHub's order, for the dots under the title.
+    pub checks: Vec<Check>,
     pub additions: i64,
     pub deletions: i64,
     pub changed_files: i64,
