@@ -42,7 +42,8 @@ const ICONS = {
   rocket: { d: ['M8 2c2.5 1.5 3.5 4 3 7l-1.5 1.5h-3L5 9c-.5-3 .5-5.5 3-7z', 'M6 12.5 5 14', 'M10 12.5l1 1.5'], c: [[8, 6.5, 1]] },
   userPlus: { d: ['M2.5 13.5c0-2.5 1.75-4 4-4s4 1.5 4 4', 'M12.5 4.5v4', 'M10.5 6.5h4'], c: [[6.5, 5, 2.25]] },
   reply: { d: ['M6.5 4 2.5 8l4 4', 'M2.75 8h6.5a4 4 0 0 1 4 4v.5'] },
-  auto: { d: ['M4 5.25v5.5', 'M4 5.5c.5 1.75 2.5 2.5 5 2.5', 'M11.5 6l2 2-2 2'], c: [[4, 3.5, 1.75], [4, 12.5, 1.75]] }
+  auto: { d: ['M4 5.25v5.5', 'M4 5.5c.5 1.75 2.5 2.5 5 2.5', 'M11.5 6l2 2-2 2'], c: [[4, 3.5, 1.75], [4, 12.5, 1.75]] },
+  external: { d: ['M9.5 2.5h4v4', 'M13.5 2.5 7.5 8.5', 'M11.5 9.5v4h-9v-9h4'] }
 };
 
 function icon(name, title) {
@@ -2202,6 +2203,7 @@ function renderUsage() {
   const parts = [];
   if (u.lastHour.check) parts.push(plural(u.lastHour.check, 'check'));
   if (u.lastHour.analytics) parts.push(`${u.lastHour.analytics.toLocaleString()} analytics`);
+  if (u.lastHour.branches) parts.push(`${u.lastHour.branches.toLocaleString()} branches`);
   if (u.lastHour.action) parts.push(plural(u.lastHour.action, 'change'));
   if (u.lastHour.test) parts.push(plural(u.lastHour.test, 'test'));
   if (u.lastHour.other) parts.push(`${u.lastHour.other.toLocaleString()} other`);
@@ -2366,11 +2368,14 @@ function setView(next) {
   $('view-prs').hidden = next !== 'prs';
   $('view-analytics').hidden = next !== 'analytics';
   $('view-comments').hidden = next !== 'comments';
+  $('view-branches').hidden = next !== 'branches';
   if (next === 'prs') setSideWidth(sidePreferred, false);
   // The poll status and refresh button belong to the views built from each check.
-  $('status').hidden = next === 'analytics';
-  $('refresh').hidden = next === 'analytics';
+  const ownLoading = next === 'analytics' || next === 'branches';
+  $('status').hidden = ownLoading;
+  $('refresh').hidden = ownLoading;
   if (next === 'analytics' && window.AnalyticsView) window.AnalyticsView.show();
+  if (next === 'branches' && window.BranchesView) window.BranchesView.show();
   if (next === 'comments' && current) renderComments();
 }
 for (const b of document.querySelectorAll('.view-switch button')) b.addEventListener('click', () => setView(b.dataset.view));
@@ -2500,10 +2505,13 @@ document.addEventListener('keydown', (e) => {
     case '1': setView('prs'); break;
     case '2': setView('analytics'); break;
     case '3': if (feature('threads')) setView('comments'); break;
+    case '4': setView('branches'); break;
     case 'r': case 'R':
-      if (view !== 'analytics') window.api.pollNow();
-      else document.getElementById('an-refresh').click();
+      if (view === 'analytics') document.getElementById('an-refresh').click();
+      else if (view === 'branches') window.BranchesView?.reload();
+      else window.api.pollNow();
       break;
+    case 'Escape': if (view === 'branches' && window.BranchesView?.clearSelection()) break; return;
     case '/': setView('prs'); $('search').focus(); break;
     case ',': openSettings(); break;
     case 'g': case 'G': if (view === 'prs') setGrouping(!grouping.on); break;

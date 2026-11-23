@@ -15,6 +15,7 @@
         <button type="button" role="tab" data-view="prs" aria-selected="true">Pull requests</button>
         <button type="button" role="tab" data-view="analytics" aria-selected="false">Analytics</button>
         <button type="button" role="tab" data-view="comments" aria-selected="false" id="comments-tab">Comments<span class="count" id="comments-count"></span></button>
+        <button type="button" role="tab" data-view="branches" aria-selected="false" id="branches-tab">Branches</button>
       </nav>
     </div>
     <div class="appbar-right">
@@ -168,6 +169,42 @@
     <div class="cm-list" id="cm-list"></div>
   </main>
 
+  <main class="branches-view" id="view-branches" hidden>
+    <div class="br-toolbar">
+      <span class="segmented" role="radiogroup" aria-label="Group branches by">
+        <label title="Each repository with its branches"><input type="radio" name="br-group" value="repo" checked><span>By repository</span></label>
+        <label title="Branches with the same name in several repositories, together"><input type="radio" name="br-group" value="feature"><span>By feature</span></label>
+      </span>
+      <span class="segmented" role="radiogroup" aria-label="Whose branches">
+        <label title="Branches where you made the latest commit or the pull request"><input type="radio" name="br-scope" value="mine" checked><span>Yours</span></label>
+        <label title="Every branch in these repositories"><input type="radio" name="br-scope" value="all"><span>Everyone's</span></label>
+      </span>
+      <input id="br-q" type="search" placeholder="Search branches" aria-label="Search by branch, repository, pull request, or commit" autocomplete="off" spellcheck="false">
+      <span class="spacer"></span>
+      <span id="br-status" class="status" role="status"></span>
+      <button id="br-select-merged" type="button" class="btn" title="Select every merged branch shown. Merged branches are safe to prune.">Select merged</button>
+      <button id="br-refresh" type="button" class="icon-btn" title="Reload branches (R)" aria-label="Reload branches"></button>
+    </div>
+    <nav class="tabs br-filters" id="br-filters" role="tablist" aria-label="Filter branches"></nav>
+    <div id="br-error" class="notice" role="alert" hidden><span id="br-error-text"></span></div>
+    <div id="br-notice" class="br-notice" role="status" hidden></div>
+    <div class="br-list" id="br-list"></div>
+    <details class="panel br-pruned" id="br-pruned" hidden>
+      <summary>Recently pruned <span class="count" id="br-pruned-count"></span></summary>
+      <div class="br-pruned-head">
+        <p class="br-section-note">Restore puts a branch back at its last commit. Branches stay here for 30 days.</p>
+        <button id="br-restore-all" type="button" class="btn">Restore all</button>
+      </div>
+      <ul class="br-pruned-list" id="br-pruned-list"></ul>
+    </details>
+    <div class="br-bar" id="br-bar" role="region" aria-label="Selected branches" hidden>
+      <span id="br-bar-text"></span>
+      <button id="br-clear" type="button" class="text-btn">Clear</button>
+      <span class="spacer"></span>
+      <button id="br-prune" type="button" class="btn danger">Prune</button>
+    </div>
+  </main>
+
   <div id="tooltip" class="tooltip" role="tooltip" hidden></div>
 
   <dialog id="switcher" class="switcher" aria-label="Quick switcher">
@@ -256,6 +293,25 @@
     </form>
   </dialog>
 
+  <dialog id="prune-dialog" class="review-dialog prune-dialog" aria-labelledby="prune-title">
+    <form method="dialog" id="prune-form">
+      <div class="dialog-head">
+        <h2 id="prune-title">Prune branches?</h2>
+        <p class="review-pr">This deletes the branches on GitHub. For 30 days, you can restore them from <strong>Recently pruned</strong>.</p>
+      </div>
+      <div class="dialog-body">
+        <div id="prune-warnings"></div>
+        <ul class="prune-list" id="prune-list"></ul>
+      </div>
+      <div class="dialog-foot">
+        <span id="prune-status" class="test-result" aria-live="polite"></span>
+        <span class="spacer"></span>
+        <button id="prune-cancel" type="button" class="btn">Cancel</button>
+        <button id="prune-submit" type="submit" class="btn danger">Prune</button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="reviewers-dialog" class="review-dialog" aria-labelledby="reviewers-title">
     <form method="dialog" id="reviewers-form">
       <div class="dialog-head">
@@ -320,7 +376,7 @@
       <div class="dialog-head"><h2 id="shortcuts-title">Keyboard shortcuts</h2></div>
       <div class="dialog-body">
         <dl class="keys">
-          <dt><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd></dt><dd>Pull requests, Analytics, Comments</dd>
+          <dt><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> <kbd>4</kbd></dt><dd>Pull requests, Analytics, Comments, Branches</dd>
           <dt><kbd>Ctrl</kbd>+<kbd>K</kbd></dt><dd>Quick switcher. The shortcut in Settings opens it from any app.</dd>
           <dt><kbd>R</kbd></dt><dd>Refresh</dd>
           <dt><kbd>/</kbd></dt><dd>Search pull requests</dd>
@@ -333,7 +389,7 @@
           <dt><kbd>C</kbd></dt><dd>Customize the analytics layout</dd>
           <dt><kbd>,</kbd></dt><dd>Settings</dd>
           <dt><kbd>?</kbd></dt><dd>Show these shortcuts</dd>
-          <dt><kbd>Esc</kbd></dt><dd>Close a menu, dialog, or search</dd>
+          <dt><kbd>Esc</kbd></dt><dd>Close a menu, dialog, or search, or clear the branch selection</dd>
         </dl>
       </div>
       <div class="dialog-foot"><span class="spacer"></span><button class="btn primary" value="close">Close</button></div>
@@ -579,5 +635,7 @@
   <script src="analytics-core.js"></script>
   <script src="renderer.js"></script>
   <script src="analytics-view.js"></script>
+  <script src="branches-core.js"></script>
+  <script src="branches-view.js"></script>
 </body>
 </html>

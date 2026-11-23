@@ -4,6 +4,7 @@
 // Release builds have no console window on Windows.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod branches;
 mod commands;
 mod diff;
 mod engine;
@@ -64,6 +65,10 @@ fn main() {
             commands::set_draft,
             commands::save_layout,
             commands::github_graphql,
+            commands::prune_branches,
+            commands::restore_branches,
+            commands::pruned_branches,
+            commands::forget_pruned,
             commands::github_rest,
             commands::analytics_cache_load,
             commands::analytics_cache_save,

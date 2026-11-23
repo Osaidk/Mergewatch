@@ -2,7 +2,7 @@
 
 use crate::engine::{Engine, PrChange};
 use crate::settings::{self, Settings};
-use crate::{github, shortcut, store};
+use crate::{branches, github, shortcut, store};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use tauri::{AppHandle, State};
@@ -289,12 +289,14 @@ async fn host_and_token(engine: &Engine) -> Result<(String, String), String> {
 }
 
 #[tauri::command]
-pub async fn github_graphql(engine: Eng<'_>, query: String, variables: Value) -> Result<Value, String> {
+pub async fn github_graphql(engine: Eng<'_>, query: String, variables: Value, purpose: Option<String>) -> Result<Value, String> {
     if query.to_lowercase().contains("mutation") {
-        return Err("Analytics can only read from GitHub.".into());
+        return Err("The window can only read from GitHub.".into());
     }
+    // Settings > Usage counts the Branches view apart from analytics.
+    let purpose = if purpose.as_deref() == Some("branches") { "branches" } else { "analytics" };
     let (host, token) = host_and_token(&engine).await?;
-    github::graphql(&host, &token, &query, variables, "analytics", false).await.map_err(|e| e.message)
+    github::graphql(&host, &token, &query, variables, purpose, false).await.map_err(|e| e.message)
 }
 
 #[tauri::command]
@@ -335,4 +337,49 @@ pub async fn export_csv(app: AppHandle, csv: String, name: String) -> Result<Opt
     // A byte order mark lets Excel read the file as UTF-8.
     std::fs::write(&path, format!("\u{FEFF}{csv}")).map_err(|e| e.to_string())?;
     Ok(Some(path.to_string_lossy().into_owned()))
+}
+
+// ---------- Branches ----------
+
+/// Deletes branches on GitHub. Each must still point at the commit the window saw.
+#[tauri::command]
+pub async fn prune_branches(engine: Eng<'_>, items: Vec<branches::BranchRef>) -> Result<Value, String> {
+    branches::check_items(&items)?;
+    let (host, token) = host_and_token(&engine).await?;
+    let results = branches::prune(&host, &token, &items).await;
+    let done: Vec<branches::BranchRef> = items.iter().filter(|b| results.iter().any(|r| r.ok && r.repo == b.repo && r.name == b.name)).cloned().collect();
+    branches::remember(&engine.dir, &host, &done, &[]);
+    // Pruning a branch closes its open pull request, so the PR list checks again.
+    if !done.is_empty() {
+        engine.poll_now();
+    }
+    engine.broadcast(); // Updates the request counts in Settings.
+    Ok(json!({ "results": results, "pruned": branches::recent(&engine.dir, &host) }))
+}
+
+/// Creates pruned branches again at their last commit.
+#[tauri::command]
+pub async fn restore_branches(engine: Eng<'_>, items: Vec<branches::BranchRef>) -> Result<Value, String> {
+    branches::check_items(&items)?;
+    let (host, token) = host_and_token(&engine).await?;
+    let results = branches::restore(&host, &token, &items).await;
+    let done: Vec<branches::BranchRef> = items.iter().filter(|b| results.iter().any(|r| r.ok && r.repo == b.repo && r.name == b.name)).cloned().collect();
+    branches::remember(&engine.dir, &host, &[], &done);
+    engine.broadcast();
+    Ok(json!({ "results": results, "pruned": branches::recent(&engine.dir, &host) }))
+}
+
+/// Branches pruned in the last 30 days, newest first.
+#[tauri::command]
+pub fn pruned_branches(engine: Eng<'_>) -> Value {
+    let host = engine.lock().settings.host.clone();
+    json!(branches::recent(&engine.dir, &host))
+}
+
+/// Forgets a pruned branch without restoring it.
+#[tauri::command]
+pub fn forget_pruned(engine: Eng<'_>, items: Vec<branches::BranchRef>) -> Value {
+    let host = engine.lock().settings.host.clone();
+    branches::remember(&engine.dir, &host, &[], &items);
+    json!(branches::recent(&engine.dir, &host))
 }

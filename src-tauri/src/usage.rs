@@ -8,7 +8,7 @@ use std::sync::{LazyLock, Mutex};
 
 const HOUR_MS: i64 = 60 * 60 * 1000;
 const KEEP_MS: i64 = 24 * HOUR_MS;
-pub const PURPOSES: [&str; 5] = ["check", "analytics", "action", "test", "other"];
+pub const PURPOSES: [&str; 6] = ["check", "analytics", "branches", "action", "test", "other"];
 
 pub struct Usage {
     started_at: i64,
@@ -88,7 +88,7 @@ mod tests {
         u.record("something-new", now);
         let s = u.summary(now);
         assert_eq!(s["sinceStart"], 5);
-        assert_eq!(s["lastHour"], json!({ "total": 3, "check": 1, "analytics": 0, "action": 0, "test": 1, "other": 1 }));
+        assert_eq!(s["lastHour"], json!({ "total": 3, "check": 1, "analytics": 0, "branches": 0, "action": 0, "test": 1, "other": 1 }));
         assert_eq!(s["lastDay"]["total"], 5);
     }
 

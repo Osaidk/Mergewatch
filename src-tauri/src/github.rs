@@ -169,7 +169,11 @@ pub async fn rest_text(host: &str, token: &str, path: &str, purpose: &str, accep
 /// A REST change, such as POST or PUT. Fails unless GitHub answers with a 2xx status.
 pub async fn rest_send(host: &str, token: &str, method: reqwest::Method, path: &str, body: Value) -> Result<Value, GhError> {
     let url = format!("{}{}", rest_base(host), path);
-    let req = CLIENT.request(method, &url).bearer_auth(token).header("Accept", "application/vnd.github+json").json(&body);
+    let mut req = CLIENT.request(method, &url).bearer_auth(token).header("Accept", "application/vnd.github+json");
+    // A DELETE has no body.
+    if !body.is_null() {
+        req = req.json(&body);
+    }
     let res = send(req, &url, "action").await?;
     let status = res.status().as_u16();
     let text = res.text().await.unwrap_or_default();

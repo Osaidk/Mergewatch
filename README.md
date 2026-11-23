@@ -66,6 +66,9 @@ show a warning the first time someone opens the app.
   thread. **Ctrl+Enter** sends the reply.
 - **Copy:** The menu copies the PR's link, its branch name, or a command that
   checks out the branch.
+- **Branches:** A fourth view lists your branches across repositories, grouped
+  by repository or by feature, with their commits. Prune many at once, and
+  restore them for 30 days. For details, see [Branches](#branches).
 - **PRs you reviewed:** After you comment, request changes, or approve, someone
   else's PR stays in the list until it merges or closes, labeled with your
   review. It's **Your turn** when the author replies or pushes after your
@@ -220,6 +223,45 @@ in **Settings** > **Features**. One extra, the release tracker, starts off.
   whose latest successful deployment contains it, such as **Live on
   production**. Mergewatch checks every 15 minutes.
 
+## Branches
+
+The **Branches** view lists your branches on GitHub across the repositories you
+pushed to or belong to, and lets you prune the ones you no longer need. A branch
+is yours when you made its latest commit or its pull request. To see every
+branch in those repositories, select **Everyone's**.
+
+- **By repository:** Each repository lists its branches, newest first. A branch
+  whose name also exists in other repositories shows **In 3 repos**; select it
+  to see them together.
+- **By feature:** Branches with the same name in several repositories are
+  grouped, because they usually make up one feature. Branches in one repository
+  are listed after them.
+- **Status:** Each branch shows where it stands. **Merged** means every commit
+  is in the default branch, or its pull request merged with the branch's latest
+  commit, as after a squash merge. **Not merged**, **PR closed**, and **Open
+  PR** mark branches with work that isn't in the default branch. Arrows show how
+  many commits the branch is ahead of and behind the default branch.
+- **Commits:** Select the arrow before a branch to see its commits that aren't
+  in the default branch. When it has none, you see its latest commits instead.
+- **Filters and search:** The tabs filter by status, and **Stale** shows
+  branches with no commits in 30 days. Search matches the branch, repository,
+  pull request, and latest commit message.
+- **Prune:** Select as many branches as you want, in any repositories, then
+  select **Prune**. **Select merged** selects every merged branch shown, and a
+  group's checkbox selects all of its branches. Shift-click selects a range.
+  Before deleting, the confirmation lists the branches and warns about open pull
+  requests, which pruning closes, and about unmerged commits.
+- **Restore:** After a prune, **Undo** brings the branches back. For 30 days,
+  **Recently pruned** lists pruned branches with **Restore**, which recreates a
+  branch at its last commit.
+
+Mergewatch never prunes a default branch, a branch a protection rule keeps, or
+a branch in a repository you can't write to. It also skips a branch that has
+new commits since the list loaded, so a push from someone else is never lost.
+The list loads when you open the view and stays for 10 minutes; press **R** to
+load it again. It reads the 40 repositories you pushed to most recently, and up
+to 500 branches in each.
+
 ## How it works
 
 The app polls GitHub. It doesn't use webhooks, so it needs no admin rights on
@@ -227,7 +269,9 @@ your repositories, no changes to them, and no inbound network access.
 
 Each check is one GraphQL request that costs about 4 points of GitHub's
 5,000-point hourly limit, or about 7 when it includes PRs that request your
-review, plus a little more for the search for PRs you reviewed. Review threads are fetched in a separate request, only for your PRs
+review, plus a little more for the search for PRs you reviewed. Opening **Branches**
+costs about 1 point per repository, plus 1 for every 25 branches compared.
+Review threads are fetched in a separate request, only for your PRs
 that changed since the last check, for about 1 point. Branch comparisons run
 every 10 minutes, and the merged-PR search and the release tracker every 15
 minutes, about 1 point each. Branch rules come from the REST API, which has its
@@ -277,9 +321,9 @@ Shortcuts work when you're not typing in a field.
 
 | Key | Action |
 |---|---|
-| **1**, **2**, **3** | Show **Pull requests**, **Analytics**, or **Comments** |
+| **1**, **2**, **3**, **4** | Show **Pull requests**, **Analytics**, **Comments**, or **Branches** |
 | **Ctrl+K** | Open the quick switcher. Your shortcut in **Settings**, by default **Ctrl+Shift+Alt+M**, opens it from any app. |
-| **R** | Refresh |
+| **R** | Refresh, or load branches again in **Branches** |
 | **/** | Search pull requests |
 | **J**, **K** | Select the next or previous pull request |
 | **Enter** or **O** | Open the selected pull request on GitHub |
@@ -290,7 +334,7 @@ Shortcuts work when you're not typing in a field.
 | **C** | Customize the analytics layout |
 | **,** | Open **Settings** |
 | **?** | Show all shortcuts |
-| **Esc** | Close a menu, dialog, or search |
+| **Esc** | Close a menu, dialog, or search, or clear the branch selection |
 
 ## Settings
 
@@ -316,7 +360,7 @@ Shortcuts work when you're not typing in a field.
 
 | What | Windows | macOS | Linux |
 |---|---|---|---|
-| Settings, history, analytics cache | `%APPDATA%\dev.mergewatch.app` | `~/Library/Application Support/dev.mergewatch.app` | `~/.local/share/dev.mergewatch.app` |
+| Settings, history, analytics cache, recently pruned branches | `%APPDATA%\dev.mergewatch.app` | `~/Library/Application Support/dev.mergewatch.app` | `~/.local/share/dev.mergewatch.app` |
 | Web view data | `%LOCALAPPDATA%\dev.mergewatch.app\EBWebView` | Managed by macOS | `~/.local/share/dev.mergewatch.app` |
 | Saved access token | Windows Credential Manager | Keychain | Secret Service |
 
@@ -492,7 +536,8 @@ they're set.
 - `src/`: The window: `index.html`, `styles.css`, `renderer.js` for the PR
   list and side panel, and `analytics-view.js`. `bridge.js` provides
   `window.api`. `gh-analytics.js` and `analytics-core.js` load and compute
-  analytics. `popup.html`, `popup.css`, and `popup.js` are the notification
+  analytics. `branches-core.js` loads and groups branches, and
+  `branches-view.js` draws the **Branches** view. `popup.html`, `popup.css`, and `popup.js` are the notification
   pop-up.
 - `src-tauri/src/main.rs`: Startup, plugins, and commands.
 - `src-tauri/src/engine.rs`: Polling, notifications, and changes from the window.
@@ -504,13 +549,15 @@ they're set.
 - `src-tauri/src/popup.rs`: The pop-up window: its cards, size, and place.
 - `src-tauri/src/tray.rs` and `window.rs`: The tray, badges, and window.
 - `src-tauri/src/merged.rs`: The Merged list's window and order.
+- `src-tauri/src/branches.rs`: Pruning and restoring branches, and the list of
+  recently pruned branches.
 - `src-tauri/src/settings.rs`, `store.rs`, `usage.rs`, `quiet.rs`: Settings,
   saved state, the request counter, and quiet hours.
 - `src-tauri/icons/source/`: The app icon and the tray icon with its unread
   dot, as SVG. To change the icons, see [Change the icons](#change-the-icons).
 - `scripts/run.js`: Runs Tauri and Cargo with the build output outside the
   project, and copies installers into `dist`.
-- `test/`: JavaScript tests for analytics. Rust tests sit next to the code.
+- `test/`: JavaScript tests for analytics and branches. Rust tests sit next to the code.
 
 ## History
 
