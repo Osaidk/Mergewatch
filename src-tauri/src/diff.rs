@@ -1,7 +1,7 @@
 //! Compares two polls and turns new activity into events, then groups them by person and PR.
 //! Pure functions, tested without the network.
 
-use crate::model::{Event, Pr, Snapshot};
+use crate::model::{Event, Pr, Review, Snapshot};
 use crate::settings::Notify;
 use crate::time::{ms, now_iso};
 use serde_json::Value;
@@ -101,6 +101,28 @@ fn make_event(pr: &Pr, kind: &str, actor: Option<&str>, url: Option<&str>, at: &
     e
 }
 
+/// The start of a comment for Activity, or None when it has no text.
+fn excerpt(body: &str) -> Option<String> {
+    let text = crate::github::shorten(body, EXCERPT_CHARS);
+    (!text.is_empty()).then_some(text)
+}
+
+/// How much of a comment Activity shows. A notification shows less: see `quote`.
+pub const EXCERPT_CHARS: usize = 280;
+const QUOTE_CHARS: usize = 160;
+
+/// The text a review added: its summary, or else its first inline comment, such as a reply in a
+/// review thread.
+fn review_text(pr: &Pr, r: &Review) -> Option<String> {
+    excerpt(&r.body).or_else(|| {
+        pr.threads
+            .iter()
+            .flat_map(|t| &t.comments)
+            .find(|c| c.review_id.as_deref() == Some(r.id.as_str()))
+            .and_then(|c| excerpt(&c.body))
+    })
+}
+
 pub struct Computed {
     pub events: Vec<Event>,
     pub snapshot: BTreeMap<String, Snapshot>,
@@ -156,7 +178,9 @@ pub fn compute_events(prev: Option<&BTreeMap<String, Snapshot>>, prs: &[Pr], vie
             if seen_comments.contains(c.id.as_str()) || skip(&c.author) {
                 continue;
             }
-            events.push(make_event(pr, "comment", Some(&c.author), c.url.as_deref(), &c.created_at, 1, Some(&c.id)));
+            let mut e = make_event(pr, "comment", Some(&c.author), c.url.as_deref(), &c.created_at, 1, Some(&c.id));
+            e.excerpt = excerpt(&c.body);
+            events.push(e);
         }
         for r in &pr.reviews {
             let Some(kind) = review_event(&r.state) else { continue };
@@ -167,7 +191,9 @@ pub fn compute_events(prev: Option<&BTreeMap<String, Snapshot>>, prs: &[Pr], vie
             // comments, so two replies read as "2 review comments".
             let count = if kind == "review_comment" { r.comment_count.max(1) } else { 1 };
             let at = r.submitted_at.clone().unwrap_or_default();
-            events.push(make_event(pr, kind, Some(&r.author), r.url.as_deref(), &at, count, Some(&r.id)));
+            let mut e = make_event(pr, kind, Some(&r.author), r.url.as_deref(), &at, count, Some(&r.id));
+            e.excerpt = review_text(pr, r);
+            events.push(e);
         }
         snapshot.insert(pr.id.clone(), snap);
     }
@@ -265,6 +291,8 @@ pub fn combine(a: &Event, b: &Event) -> Event {
         url: lead.url.clone(),
         at: later(&a.at, &b.at),
         title: if b.title.is_empty() { a.title.clone() } else { b.title.clone() },
+        // The newest text wins.
+        excerpt: if b.at >= a.at { b.excerpt.clone().or_else(|| a.excerpt.clone()) } else { a.excerpt.clone().or_else(|| b.excerpt.clone()) },
         ids,
         ..a.clone()
     }
@@ -404,6 +432,11 @@ pub fn phrase(e: &Event) -> String {
     if joined.is_empty() { e.kind.clone() } else { joined }
 }
 
+/// The comment text a notification quotes, shorter than in Activity.
+pub fn quote(e: &Event) -> Option<String> {
+    e.excerpt.as_deref().map(|text| crate::github::shorten(text, QUOTE_CHARS)).filter(|q| !q.is_empty())
+}
+
 /// Notification title and body, such as "Alice Smith approved: o/r#7" and the PR title.
 pub fn describe(e: &Event, people: &BTreeMap<String, String>) -> (String, String) {
     let p = phrase(e);
@@ -437,10 +470,10 @@ mod tests {
         }
     }
     fn comment(id: &str, author: &str) -> Comment {
-        Comment { id: id.into(), author: author.into(), created_at: "2026-11-17T12:00:00Z".into(), url: Some("u".into()) }
+        Comment { id: id.into(), author: author.into(), created_at: "2026-11-17T12:00:00Z".into(), url: Some("u".into()), body: String::new() }
     }
     fn review(id: &str, state: &str, author: &str, count: i64, at: &str, url: &str) -> Review {
-        Review { id: id.into(), state: state.into(), author: author.into(), comment_count: count, submitted_at: Some(at.into()), url: Some(url.into()), commit_oid: None }
+        Review { id: id.into(), state: state.into(), author: author.into(), comment_count: count, submitted_at: Some(at.into()), url: Some(url.into()), commit_oid: None, body: String::new() }
     }
     fn seed(p: &Pr) -> BTreeMap<String, Snapshot> {
         compute_events(None, std::slice::from_ref(p), "me", true).snapshot
@@ -477,6 +510,38 @@ mod tests {
         assert_eq!(r.events.len(), 1);
         assert_eq!(r.events[0].kind, "comment");
         assert_eq!(r.events[0].actor.as_deref(), Some("bob"));
+        assert_eq!(r.events[0].excerpt, None);
+    }
+
+    #[test]
+    fn events_quote_the_comment_text() {
+        use crate::model::{Thread, ThreadComment};
+        let prev = seed(&pr());
+        let mut p = pr();
+        p.comments = vec![Comment { body: "Looks   good,\nthanks".into(), ..comment("c1", "bob") }];
+        let summary = Review { body: "Two small things.".into(), ..review("r1", "CHANGES_REQUESTED", "rh", 0, "2026-11-17T12:00:00Z", "u") };
+        // A reply in a review thread has no summary: its text is the thread comment.
+        let reply = review("r2", "COMMENTED", "pat", 1, "2026-11-17T12:00:00Z", "u");
+        p.reviews = vec![summary, reply];
+        p.threads = vec![Thread {
+            comments: vec![ThreadComment { author: "pat".into(), body: "Fixed in the next commit?".into(), review_id: Some("r2".into()), ..Default::default() }],
+            ..Default::default()
+        }];
+        let events = compute_events(Some(&prev), &[p], "me", true).events;
+        let text: Vec<Option<&str>> = events.iter().map(|e| e.excerpt.as_deref()).collect();
+        assert_eq!(text, vec![Some("Looks good, thanks"), Some("Two small things."), Some("Fixed in the next commit?")]);
+        let long = Event { excerpt: Some("x".repeat(400)), ..Default::default() };
+        assert_eq!(quote(&long).unwrap().chars().count(), QUOTE_CHARS + 1);
+    }
+
+    #[test]
+    fn grouped_events_keep_the_newest_text() {
+        let older = Event { excerpt: Some("first".into()), ..event("review_comment", "P1", Some("rh"), "2026-11-17T22:10:31Z", &[]) };
+        let newer = Event { excerpt: None, ..event("approved", "P1", Some("rh"), "2026-11-17T22:10:45Z", &[]) };
+        assert_eq!(combine(&older, &newer).excerpt.as_deref(), Some("first"));
+        let newest = Event { excerpt: Some("second".into()), ..newer };
+        assert_eq!(combine(&older, &newest).excerpt.as_deref(), Some("second"));
+        assert_eq!(combine(&newest, &older).excerpt.as_deref(), Some("second"));
     }
 
     #[test]

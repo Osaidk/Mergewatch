@@ -11,6 +11,8 @@ pub struct Comment {
     pub author: String,
     pub created_at: String,
     pub url: Option<String>,
+    /// The comment as plain text, without Markdown, clipped to a few thousand characters.
+    pub body: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -24,6 +26,8 @@ pub struct Review {
     pub comment_count: i64,
     /// The commit the review was left on, for "changes since my review".
     pub commit_oid: Option<String>,
+    /// The review's summary as plain text. Empty when the reviewer left only inline comments.
+    pub body: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -38,6 +42,19 @@ pub struct FailedCheck {
     pub flaky: i64,
 }
 
+/// One comment in a review thread.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ThreadComment {
+    pub author: String,
+    pub body: String,
+    pub created_at: String,
+    pub url: Option<String>,
+    /// The review the comment belongs to, so activity can quote a reply.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review_id: Option<String>,
+}
+
 /// An unresolved review thread on your PR.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
@@ -46,7 +63,7 @@ pub struct Thread {
     pub path: String,
     pub line: Option<i64>,
     pub author: String,
-    /// The first comment, shortened.
+    /// The first comment as plain text.
     pub body: String,
     pub url: Option<String>,
     pub created_at: String,
@@ -56,6 +73,8 @@ pub struct Thread {
     pub replies: i64,
     pub outdated: bool,
     pub viewer_can_resolve: bool,
+    /// Every comment, oldest first, up to the first 50.
+    pub comments: Vec<ThreadComment>,
 }
 
 /// Branch rules for a PR's base branch, from the repository's rulesets.
@@ -210,6 +229,9 @@ pub struct Event {
     pub decision_at: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
+    /// The start of the latest comment's text, for Activity and notifications.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub excerpt: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub held_since: Option<i64>,
 }

@@ -146,7 +146,9 @@ show a warning the first time someone opens the app.
 The column next to the PR list scrolls, and each section collapses when you
 select its heading:
 
-- **Activity:** Comments, reviews, and merges on your PRs. Rows with new
+- **Activity:** Comments, reviews, and merges on your PRs. A comment or review
+  shows the first two lines of what the person wrote. Pop-up notifications
+  quote the start of the comment too. Rows with new
   activity are highlighted until you open them or mark them as read. **Clear**
   empties the list and removes Mergewatch's notifications from the
   notification center. Opening a PR or marking it as read removes that PR's
@@ -177,12 +179,23 @@ in **Settings** > **Features**. One extra, the release tracker, starts off.
   branch that is behind its base shows how many commits behind it is, and
   **Update branch** merges the base into it on GitHub, like the button on the PR
   page. Mergewatch compares branches every 10 minutes and after each push.
-- **Comments:** A third view, **Comments**, lists the unresolved review threads
-  on your PRs, with the reviewer, the file and line, and the start of the
-  comment. Threads where you replied last are dimmed, and **Hide threads where
-  you replied last** hides them. **Resolve** marks a thread as resolved on
-  GitHub. The tab's count is the number of threads waiting on your reply. A row
-  with unresolved threads shows a count; select it to jump to them.
+- **Comments:** A third view, **Comments**, has two modes:
+  - **Unresolved threads:** The unresolved review threads on your PRs, each
+    with the file and line, the first comment, and every reply. A thread with
+    more than three replies shows the latest one until you select **Show
+    earlier replies**. Threads where you replied last are dimmed, and **Hide
+    threads where you replied last** hides them. **Resolve** marks a thread as
+    resolved on GitHub. The tab's count is the number of threads waiting on
+    your reply. A row with unresolved threads shows a count; select it to jump
+    to them.
+  - **All comments:** The conversation comments and reviews on every PR in the
+    list, including the ones you review, oldest first. Each PR shows its latest
+    four until you ask for the rest. A review shows its decision and summary,
+    or the text of its reply when the thread is still open.
+
+  Comments longer than eight lines show **Show more**. The app keeps the
+  first 4,000 characters of each comment as plain text, without Markdown
+  formatting; select **Open** to read the rest on GitHub.
 - **Failed check details:** **Details** under a PR's failed checks shows, for
   each GitHub Actions job, the step that failed and the log lines up to the
   first error. **Re-run failed jobs** runs them again. A check that failed and
@@ -272,7 +285,9 @@ Each check is one GraphQL request that costs about 4 points of GitHub's
 review, plus a little more for the search for PRs you reviewed. Opening **Branches**
 costs about 1 point per repository, plus 1 for every 25 branches compared.
 Review threads are fetched in a separate request, only for your PRs
-that changed since the last check, for about 1 point. Branch comparisons run
+that changed since the last check, for about 1 point. Comment text comes in
+the same requests at no extra cost, because GitHub charges by the number of
+items a query can return, not by their size. Branch comparisons run
 every 10 minutes, and the merged-PR search and the release tracker every 15
 minutes, about 1 point each. Branch rules come from the REST API, which has its
 own limit, once an hour per branch. At the default 60-second interval, the app

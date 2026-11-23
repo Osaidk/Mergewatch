@@ -159,10 +159,14 @@
     <p class="footnote" id="an-notes"></p>
   </main>
 
-  <!-- Unresolved review threads on your pull requests. -->
+  <!-- Unresolved review threads on your pull requests, or every comment and review. -->
   <main class="comments-view" id="view-comments" hidden>
     <div class="cm-toolbar">
-      <label class="check"><input type="checkbox" id="cm-hide-replied"> Hide threads where you replied last</label>
+      <span class="segmented" role="radiogroup" aria-label="Which comments">
+        <label title="Review threads on your pull requests that aren't resolved yet"><input type="radio" name="cm-mode" value="threads" checked><span>Unresolved threads</span></label>
+        <label title="Comments and reviews on every pull request in the list"><input type="radio" name="cm-mode" value="all"><span>All comments</span></label>
+      </span>
+      <label class="check" id="cm-hide-wrap"><input type="checkbox" id="cm-hide-replied"> Hide threads where you replied last</label>
       <span class="spacer"></span>
       <span class="muted-note" id="cm-note"></span>
     </div>

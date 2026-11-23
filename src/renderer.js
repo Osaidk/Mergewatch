@@ -1564,6 +1564,7 @@ function renderActivity() {
         el('span', { class: `act-icon ${e.type}` }, [icon(a.icon)]),
         el('div', {}, [
           line,
+          e.excerpt ? el('div', { class: 'act-quote', text: e.excerpt, title: e.excerpt }) : null,
           el('div', { class: 'act-title', text: e.title, title: e.title }),
           el('div', { class: 'act-pr', text: `${e.repo.split('/').pop()} #${e.number} · ${ago(e.at)}`, title: `${e.repo}#${e.number} · ${new Date(e.at).toLocaleString()}` })
         ])
@@ -1704,6 +1705,50 @@ function renderCommentsTab() {
   $('comments-tab').title = waiting ? `${waiting} review thread${waiting === 1 ? '' : 's'} waiting on your reply` : 'Unresolved review threads';
 }
 
+// Which comments the view shows: "threads" (unresolved review threads on your PRs) or "all"
+// (conversation comments and reviews on every PR in the list).
+let commentsMode = 'threads';
+try { if (localStorage.getItem('mw.commentsMode') === 'all') commentsMode = 'all'; } catch { /* default */ }
+const textOpen = new Set(); // Long comments shown in full, by key.
+const earlierOpen = new Set(); // Threads and PRs showing their earlier comments.
+
+/** Comments longer than this show their start and a Show more button. */
+const LONG_CHARS = 600;
+const LONG_LINES = 8;
+/** All comments shows this many of each PR's latest comments until you ask for the rest. */
+const FEED_PREVIEW = 4;
+
+const who = (login) => (login.toLowerCase() === String(current?.data?.viewer || '').toLowerCase() ? 'You' : displayName(login));
+
+/** Comment text, cut after a few lines with a Show more button. key remembers the choice. */
+function commentText(text, key) {
+  if (!text) return el('p', { class: 'cm-text muted', text: '(no text)' });
+  const lines = text.split('\n');
+  const long = text.length > LONG_CHARS || lines.length > LONG_LINES;
+  const open = !long || textOpen.has(key);
+  let shown = text;
+  if (!open) {
+    // Cut at a line break when it can, and mark only a cut inside a line with an ellipsis.
+    shown = lines.slice(0, LONG_LINES).join('\n');
+    if (shown.length > LONG_CHARS) shown = `${shown.slice(0, LONG_CHARS).trimEnd()}…`;
+  }
+  return el('div', { class: 'cm-textwrap' }, [
+    el('p', { class: 'cm-text', text: shown }),
+    long ? el('button', {
+      class: 'text-btn cm-more', type: 'button', text: open ? 'Show less' : 'Show more', 'aria-expanded': String(open),
+      onclick: () => { if (open) textOpen.delete(key); else textOpen.add(key); renderComments(); }
+    }) : null
+  ]);
+}
+
+/** A button that shows a thread's or PR's earlier comments. */
+function earlierButton(key, n, word, many) {
+  return el('li', { class: 'cm-earlier' }, [el('button', {
+    class: 'text-btn', type: 'button', text: `Show ${n} earlier ${n === 1 ? word : many}`,
+    onclick: () => { earlierOpen.add(key); renderComments(); }
+  })]);
+}
+
 function renderComments() {
   if (view !== 'comments') return;
   const list = $('cm-list');
@@ -1712,6 +1757,21 @@ function renderComments() {
   const caret = typing ? [typing.id, typing.selectionStart, typing.selectionEnd] : null;
   const scroll = list.scrollTop;
   list.replaceChildren();
+  $('cm-hide-wrap').hidden = commentsMode !== 'threads';
+  for (const r of document.querySelectorAll('input[name="cm-mode"]')) r.checked = r.value === commentsMode;
+  if (commentsMode === 'all') fillAllComments(list); else fillThreads(list);
+  const focused = commentsFocus && list.querySelector(`.cm-pr[data-id="${CSS.escape(commentsFocus)}"]`);
+  if (focused) focused.scrollIntoView({ block: 'start' });
+  else list.scrollTop = scroll;
+  commentsFocus = null;
+  const area = caret && document.getElementById(caret[0]);
+  if (area) {
+    area.focus({ preventScroll: true });
+    area.setSelectionRange(caret[1], caret[2]);
+  }
+}
+
+function fillThreads(list) {
   const prs = threadPrs();
   const all = prs.flatMap((pr) => pr.threads);
   const replied = all.filter(repliedLast).length;
@@ -1729,47 +1789,55 @@ function renderComments() {
     const threads = pr.threads.filter((t) => !hideReplied || !repliedLast(t));
     if (!threads.length) continue;
     const rule = pr.rules?.threadsResolved;
-    const card = el('section', { class: `panel cm-pr${pr.id === commentsFocus ? ' flash' : ''}`, 'data-id': pr.id }, [
+    list.append(el('section', { class: `panel cm-pr${pr.id === commentsFocus ? ' flash' : ''}`, 'data-id': pr.id }, [
       el('div', { class: 'cm-head' }, [
         el('button', { class: 'pr-title', type: 'button', text: pr.title, title: 'Open on GitHub', onclick: () => window.api.openPr(pr.url, pr.id) }),
         el('span', { class: 'cm-meta', text: `${pr.repo.split('/').pop()} #${pr.number}` }),
         rule ? el('span', { class: 'label stale', text: 'Must be resolved to merge', title: `The branch rules for ${pr.baseRef} require resolved review threads` }) : null
       ]),
       el('ol', { class: 'cm-threads' }, threads.map((t) => threadItem(pr, t)))
-    ]);
-    list.append(card);
+    ]));
   }
-  if (commentsFocus) {
-    list.querySelector(`.cm-pr[data-id="${CSS.escape(commentsFocus)}"]`)?.scrollIntoView({ block: 'start' });
-    commentsFocus = null;
-  } else {
-    list.scrollTop = scroll;
-  }
-  const area = caret && document.getElementById(caret[0]);
-  if (area) {
-    area.focus({ preventScroll: true });
-    area.setSelectionRange(caret[1], caret[2]);
-  }
+}
+
+/** One reply in a thread. */
+function replyItem(c, key) {
+  return el('li', { class: 'cm-reply' }, [
+    el('div', { class: 'cm-line' }, [
+      el('strong', { text: who(c.author), title: c.author }),
+      el('span', { class: 'act-time', text: ago(c.createdAt), title: new Date(c.createdAt).toLocaleString() })
+    ]),
+    commentText(c.body, key)
+  ]);
 }
 
 function threadItem(pr, t) {
   const where = t.line ? `${t.path}:${t.line}` : t.path;
   const mine = repliedLast(t);
-  const last = t.replies
-    ? `${t.replies} repl${t.replies === 1 ? 'y' : 'ies'} · last by ${mine ? 'you' : displayName(t.lastAuthor)} ${ago(t.lastAt)}`
-    : '';
+  // Data saved before comment text existed has only the first comment.
+  const comments = t.comments?.length ? t.comments : [{ author: t.author, body: t.body, createdAt: t.createdAt, url: t.url }];
+  const [first, ...replies] = comments;
+  // A long thread shows its latest reply until you ask for the earlier ones.
+  const hidden = replies.length > 3 && !earlierOpen.has(t.id) ? replies.length - 1 : 0;
+  const beyond = Math.max(0, t.replies + 1 - comments.length);
+  const last = t.comments?.length ? '' : t.replies ? `${t.replies} repl${t.replies === 1 ? 'y' : 'ies'} · last by ${mine ? 'you' : displayName(t.lastAuthor)} ${ago(t.lastAt)}` : '';
   return el('li', { class: `cm-thread${mine ? ' replied' : ''}` }, [
     el('span', { class: 'act-icon' }, [icon('comment')]),
     el('div', { class: 'cm-body' }, [
       el('div', { class: 'cm-line' }, [
-        el('strong', { text: displayName(t.author), title: t.author }),
+        el('strong', { text: who(t.author), title: t.author }),
         el('span', { class: 'cm-path', text: where, title: where }),
         t.outdated ? el('span', { class: 'label', text: 'Outdated', title: 'The code this comment is on has changed since' }) : null,
-        el('span', { class: 'act-time', text: ago(t.createdAt) })
+        el('span', { class: 'act-time', text: ago(t.createdAt), title: new Date(t.createdAt).toLocaleString() })
       ]),
-      el('p', { class: 'cm-text', text: t.body || '(no text)' }),
+      commentText(first.body, `${t.id}:0`),
+      replies.length ? el('ol', { class: 'cm-replies', 'aria-label': 'Replies' }, [
+        hidden ? earlierButton(t.id, hidden, 'reply', 'replies') : null,
+        ...replies.slice(hidden).map((c, i) => replyItem(c, `${t.id}:${hidden + i + 1}`))
+      ]) : null,
+      beyond ? el('p', { class: 'cm-beyond muted', text: `${beyond} more on GitHub` }) : null,
       el('div', { class: 'cm-foot' }, [
-        last ? el('span', { class: 'muted', text: last }) : el('span', { class: 'muted', text: 'No replies yet' }),
+        el('span', { class: 'muted', text: last || (replies.length ? (mine ? 'You replied last' : '') : 'No replies yet') }),
         el('span', { class: 'spacer' }),
         el('button', { class: 'text-btn', type: 'button', text: 'Open', onclick: () => window.api.openPr(t.url || pr.url, pr.id) }),
         replyOpen.has(t.id) ? null : el('button', {
@@ -1785,6 +1853,87 @@ function threadItem(pr, t) {
       replyOpen.has(t.id) ? replyForm(pr, t) : null
     ])
   ]);
+}
+
+// ---------- All comments ----------
+
+const REVIEW_STATES = {
+  APPROVED: { cls: 'approved', text: 'Approved', icon: 'check' },
+  CHANGES_REQUESTED: { cls: 'changes', text: 'Requested changes', icon: 'x' },
+  COMMENTED: { cls: '', text: 'Reviewed', icon: 'comment' },
+  DISMISSED: { cls: '', text: 'Dismissed', icon: 'dot' }
+};
+
+/** A PR's conversation comments and reviews, oldest first. A review that only replied in a
+ *  thread shows that reply's text, when the thread is still open. */
+function conversation(pr) {
+  const items = (pr.comments || []).map((c) => ({ id: c.id, author: c.author, at: c.createdAt, url: c.url, body: c.body || '' }));
+  const inline = new Map();
+  for (const t of pr.threads || []) {
+    for (const c of t.comments || []) {
+      if (c.reviewId && !inline.has(c.reviewId)) inline.set(c.reviewId, { body: c.body, path: t.path });
+    }
+  }
+  for (const r of pr.reviews || []) {
+    if (!REVIEW_STATES[r.state] || !r.submittedAt) continue;
+    const reply = !r.body && inline.get(r.id);
+    items.push({ id: r.id, author: r.author, at: r.submittedAt, url: r.url, body: r.body || reply?.body || '', state: r.state, path: reply?.path, count: r.commentCount || 0 });
+  }
+  return items.sort((a, b) => a.at.localeCompare(b.at));
+}
+
+function feedItem(pr, it) {
+  const st = it.state && REVIEW_STATES[it.state];
+  const mine = who(it.author) === 'You';
+  // An approval without a summary needs no text: its label says it all.
+  const note = it.count ? `Left ${it.count} review comment${it.count === 1 ? '' : 's'}` : st ? '' : 'No text';
+  return el('li', { class: `cm-thread${mine ? ' mine' : ''}` }, [
+    el('span', { class: `act-icon ${st ? { APPROVED: 'approved', CHANGES_REQUESTED: 'changes_requested' }[it.state] || '' : ''}` }, [icon(st ? st.icon : 'comment')]),
+    el('div', { class: 'cm-body' }, [
+      el('div', { class: 'cm-line' }, [
+        el('strong', { text: who(it.author), title: it.author }),
+        st ? el('span', { class: `label ${st.cls}`, text: st.text }) : null,
+        it.path ? el('span', { class: 'cm-path', text: it.path, title: it.path }) : null,
+        el('span', { class: 'act-time', text: ago(it.at), title: new Date(it.at).toLocaleString() }),
+        el('span', { class: 'spacer' }),
+        it.url || pr.url ? el('button', { class: 'text-btn', type: 'button', text: 'Open', title: 'Open on GitHub', onclick: () => window.api.openPr(it.url || pr.url, pr.id) }) : null
+      ]),
+      it.body ? commentText(it.body, `${pr.id}:${it.id}`) : note ? el('p', { class: 'cm-text muted', text: note }) : null
+    ])
+  ]);
+}
+
+function fillAllComments(list) {
+  const prs = current.data.prs
+    .map((pr) => ({ pr, items: conversation(pr) }))
+    .filter((x) => x.items.length)
+    .sort((a, b) => b.items[b.items.length - 1].at.localeCompare(a.items[a.items.length - 1].at));
+  const total = prs.reduce((n, x) => n + x.items.length, 0);
+  const reviews = prs.reduce((n, x) => n + x.items.filter((it) => it.state).length, 0);
+  const parts = [total - reviews ? plural(total - reviews, 'comment') : '', reviews ? plural(reviews, 'review') : ''].filter(Boolean);
+  $('cm-note').textContent = total ? `${parts.join(' and ')} on ${plural(prs.length, 'pull request')}` : '';
+  if (!total) {
+    list.append(el('div', { class: 'empty' }, [
+      el('strong', { text: current.data.lastUpdated ? 'No comments yet' : 'Loading' }),
+      document.createTextNode(current.data.lastUpdated ? 'Comments and reviews on your pull requests, and on the ones you review, appear here.' : '')
+    ]));
+    return;
+  }
+  for (const { pr, items } of prs) {
+    const hidden = items.length > FEED_PREVIEW && !earlierOpen.has(pr.id) ? items.length - FEED_PREVIEW : 0;
+    const role = pr.relation === 'author' ? null : el('span', { class: 'label', text: pr.relation === 'review-requested' ? 'Your review' : 'You reviewed' });
+    list.append(el('section', { class: 'panel cm-pr', 'data-id': pr.id }, [
+      el('div', { class: 'cm-head' }, [
+        el('button', { class: 'pr-title', type: 'button', text: pr.title, title: 'Open on GitHub', onclick: () => window.api.openPr(pr.url, pr.id) }),
+        el('span', { class: 'cm-meta', text: `${pr.repo.split('/').pop()} #${pr.number}` }),
+        role
+      ]),
+      el('ol', { class: 'cm-threads' }, [
+        hidden ? earlierButton(pr.id, hidden, 'comment', 'comments') : null,
+        ...items.slice(hidden).map((it) => feedItem(pr, it))
+      ])
+    ]));
+  }
 }
 
 // Open reply boxes and their text, kept while the list redraws after each check.
@@ -1818,6 +1967,7 @@ function replyForm(pr, t) {
       t.lastAuthor = String(current.data.viewer || t.lastAuthor);
       t.lastAt = new Date().toISOString();
       t.replies += 1;
+      if (t.comments?.length) t.comments.push({ author: t.lastAuthor, body: area.value.trim(), createdAt: t.lastAt });
       close();
       renderCommentsTab();
       toast(`Replied on ${t.path}.`);
@@ -1852,7 +2002,18 @@ async function resolveThread(pr, t, button) {
 
 function showComments(prId) {
   commentsFocus = prId || null;
+  // A PR's thread count opens its unresolved threads.
+  if (prId) commentsMode = 'threads';
   setView('comments');
+}
+
+for (const r of document.querySelectorAll('input[name="cm-mode"]')) {
+  r.addEventListener('change', () => {
+    commentsMode = r.value;
+    try { localStorage.setItem('mw.commentsMode', commentsMode); } catch { /* not saved */ }
+    $('cm-list').scrollTop = 0;
+    renderComments();
+  });
 }
 
 $('cm-hide-replied').checked = hideReplied;

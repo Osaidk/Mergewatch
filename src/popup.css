@@ -128,6 +128,19 @@ body { display: flex; flex-direction: column; justify-content: flex-end; }
   overflow-wrap: anywhere;
 }
 
+/* The comment the card is about, set off like a quotation. */
+.quote {
+  margin: 6px 0 2px;
+  padding-left: 9px;
+  border-left: 2px solid var(--border);
+  color: var(--text);
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow-wrap: anywhere;
+}
+
 .actions { display: flex; gap: 8px; margin-top: 10px; }
 .btn {
   flex: 1;

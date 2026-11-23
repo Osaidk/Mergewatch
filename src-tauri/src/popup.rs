@@ -28,6 +28,8 @@ pub struct Card {
     pub url: Option<String>,
     /// On a PR you can merge: the button's text, such as "Squash and merge".
     pub merge_label: Option<String>,
+    /// The start of the comment the card is about.
+    pub quote: Option<String>,
 }
 
 #[derive(Default)]

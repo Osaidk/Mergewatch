@@ -1,7 +1,7 @@
 //! GitHub API access for github.com and GitHub Enterprise Server. The PR list uses one GraphQL
 //! request per check. Every request that reaches GitHub is counted by purpose.
 
-use crate::model::{AutoMerge, BranchRules, Check, Comment, FailedCheck, MergedPr, Pr, Review, Thread};
+use crate::model::{AutoMerge, BranchRules, Check, Comment, FailedCheck, MergedPr, Pr, Review, Thread, ThreadComment};
 use crate::usage;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -194,13 +194,14 @@ const USER: &str = "login ... on User { id name }";
 
 /// Review threads for some PRs. GitHub prices a query by the most it could return, so threads
 /// inside the PR search would cost about 50 points per check. Asked separately, only for PRs that
-/// changed, they cost a point or two.
+/// changed, they cost a point or two. GitHub doesn't charge for how many comments each thread
+/// returns, only for how many threads, so every comment's text comes at no extra cost.
 const THREADS_QUERY: &str = r#"
 query($ids: [ID!]!) {
   nodes(ids: $ids) { ... on PullRequest { id
     reviewThreads(first: 50) { nodes {
       id isResolved isOutdated path line viewerCanResolve
-      comments(first: 1) { totalCount nodes { bodyText createdAt url author { login } } }
+      comments(first: 50) { totalCount nodes { bodyText createdAt url author { login } pullRequestReview { id } } }
       latest: comments(last: 1) { nodes { createdAt author { login } } }
     } }
   } }
@@ -231,8 +232,8 @@ fn pr_fields() -> String {
     repository {{ nameWithOwner mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed viewerDefaultMergeMethod autoMergeAllowed }}
     author {{ {USER} }}
     labels(first: 10) {{ nodes {{ name }} }}
-    comments(last: 30) {{ totalCount nodes {{ id createdAt url author {{ {USER} }} }} }}
-    reviews(last: 30) {{ totalCount nodes {{ id state submittedAt url author {{ {USER} }} comments {{ totalCount }} commit {{ oid }} }} }}
+    comments(last: 30) {{ totalCount nodes {{ id createdAt url bodyText author {{ {USER} }} }} }}
+    reviews(last: 30) {{ totalCount nodes {{ id state submittedAt url bodyText author {{ {USER} }} comments {{ totalCount }} commit {{ oid }} }} }}
     reviewRequests(first: 10) {{ nodes {{ asCodeOwner requestedReviewer {{ ... on User {{ id login name }} ... on Team {{ teamName: name }} }} }} }}
     timelineItems(itemTypes: [REVIEW_REQUESTED_EVENT], last: 20) {{ nodes {{ ... on ReviewRequestedEvent {{
       createdAt actor {{ login }} requestedReviewer {{ ... on User {{ login }} ... on Team {{ teamName: name }} }}
@@ -393,6 +394,41 @@ pub fn shorten(text: &str, max: usize) -> String {
     format!("{}…", cut.trim_end())
 }
 
+/// The longest comment text kept, in characters. Longer text ends with an ellipsis, and the
+/// window links to GitHub for the rest.
+pub const MAX_BODY: usize = 4000;
+
+/// Tidies comment text and clips it to about `max` characters, keeping line breaks: trims each
+/// line's end, and keeps at most one blank line in a row.
+pub fn clip(text: &str, max: usize) -> String {
+    let mut out = String::new();
+    let mut blank = 0;
+    for line in text.trim().lines() {
+        let line = line.trim_end();
+        if line.is_empty() {
+            blank += 1;
+            if blank > 1 {
+                continue;
+            }
+        } else {
+            blank = 0;
+        }
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(line);
+    }
+    if out.chars().count() <= max {
+        return out;
+    }
+    let cut: String = out.chars().take(max).collect();
+    format!("{}…", cut.trim_end())
+}
+
+fn body_of(v: &Value) -> String {
+    clip(v["bodyText"].as_str().unwrap_or(""), MAX_BODY)
+}
+
 /// Unresolved review threads, oldest first.
 pub fn open_threads(node: &Value) -> Vec<Thread> {
     let mut out = Vec::new();
@@ -402,12 +438,19 @@ pub fn open_threads(node: &Value) -> Vec<Thread> {
         }
         let first = &t["comments"]["nodes"][0];
         let latest = &t["latest"]["nodes"][0];
+        let comments = t["comments"]["nodes"].as_array().into_iter().flatten().map(|c| ThreadComment {
+            author: c["author"]["login"].as_str().unwrap_or("ghost").into(),
+            body: body_of(c),
+            created_at: s(&c["createdAt"]),
+            url: opt(&c["url"]),
+            review_id: opt(&c["pullRequestReview"]["id"]),
+        }).collect();
         out.push(Thread {
             id: s(&t["id"]),
             path: s(&t["path"]),
             line: t["line"].as_i64(),
             author: first["author"]["login"].as_str().unwrap_or("ghost").into(),
-            body: shorten(first["bodyText"].as_str().unwrap_or(""), 240),
+            body: body_of(first),
             url: opt(&first["url"]),
             created_at: s(&first["createdAt"]),
             last_author: latest["author"]["login"].as_str().unwrap_or("ghost").into(),
@@ -415,6 +458,7 @@ pub fn open_threads(node: &Value) -> Vec<Thread> {
             replies: (t["comments"]["totalCount"].as_i64().unwrap_or(1) - 1).max(0),
             outdated: t["isOutdated"].as_bool().unwrap_or(false),
             viewer_can_resolve: t["viewerCanResolve"].as_bool().unwrap_or(false),
+            comments,
         });
     }
     out
@@ -454,7 +498,7 @@ pub fn normalize_pr(node: &Value, relation: &str) -> Pr {
     collect_people(&mut people, &node["author"]);
     let comments: Vec<Comment> = node["comments"]["nodes"].as_array().into_iter().flatten().map(|c| {
         collect_people(&mut people, &c["author"]);
-        Comment { id: s(&c["id"]), author: c["author"]["login"].as_str().unwrap_or("ghost").into(), created_at: s(&c["createdAt"]), url: opt(&c["url"]) }
+        Comment { id: s(&c["id"]), author: c["author"]["login"].as_str().unwrap_or("ghost").into(), created_at: s(&c["createdAt"]), url: opt(&c["url"]), body: body_of(c) }
     }).collect();
     let reviews: Vec<Review> = node["reviews"]["nodes"].as_array().into_iter().flatten().map(|r| {
         collect_people(&mut people, &r["author"]);
@@ -467,6 +511,7 @@ pub fn normalize_pr(node: &Value, relation: &str) -> Pr {
             url: opt(&r["url"]),
             comment_count: r["comments"]["totalCount"].as_i64().unwrap_or(0),
             commit_oid: opt(&r["commit"]["oid"]),
+            body: body_of(r),
         }
     }).collect();
     let mut requested = Vec::new();
@@ -1029,15 +1074,29 @@ mod tests {
     fn threads_keep_unresolved_only() {
         let node = json!({ "reviewThreads": { "nodes": [
             { "id": "T1", "isResolved": false, "path": "src/a.rs", "line": 12, "viewerCanResolve": true,
-              "comments": { "totalCount": 3, "nodes": [{ "bodyText": "Please   rename\nthis", "createdAt": "2026-11-17T10:00:00Z", "url": "u", "author": { "login": "rh" } }] },
+              "comments": { "totalCount": 3, "nodes": [
+                { "bodyText": "Please rename\n\n\n\nthis  ", "createdAt": "2026-11-17T10:00:00Z", "url": "u", "author": { "login": "rh" }, "pullRequestReview": { "id": "R1" } },
+                { "bodyText": "Done", "createdAt": "2026-11-17T11:00:00Z", "author": { "login": "me" } }
+              ] },
               "latest": { "nodes": [{ "createdAt": "2026-11-17T12:00:00Z", "author": { "login": "me" } }] } },
             { "id": "T2", "isResolved": true }
         ] } });
         let t = open_threads(&node);
         assert_eq!(t.len(), 1);
-        assert_eq!(t[0].body, "Please rename this");
+        assert_eq!(t[0].body, "Please rename\n\nthis");
+        assert_eq!(t[0].comments.len(), 2);
+        assert_eq!(t[0].comments[0].review_id.as_deref(), Some("R1"));
+        assert_eq!((t[0].comments[1].author.as_str(), t[0].comments[1].body.as_str()), ("me", "Done"));
         assert_eq!((t[0].replies, t[0].last_author.as_str(), t[0].line), (2, "me", Some(12)));
         assert_eq!(shorten("abcdef", 3), "abc…");
+    }
+
+    #[test]
+    fn clip_keeps_lines_and_cuts_long_text() {
+        assert_eq!(clip("  a  \n\n\n b\n", 100), "a\n\n b");
+        assert_eq!(clip("abcdef", 3), "abc…");
+        assert_eq!(clip("ab cdef", 3), "ab…");
+        assert_eq!(clip("", 3), "");
     }
 
     #[test]

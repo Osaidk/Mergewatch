@@ -660,18 +660,18 @@ impl Engine {
             let prs: HashSet<&str> = wanted.iter().map(|e| e.pr_id.as_str()).collect();
             let body: Vec<String> = wanted.iter().take(3).map(|e| diff::describe(e, &people).0).collect();
             let title = format!("{} on {}", plural(wanted.len(), "update"), plural(prs.len(), "PR"));
-            self.show("summary", &title, &body.join("\n"), only_pr(&wanted));
+            self.show("summary", &title, &body.join("\n"), only_pr(&wanted), None);
             return;
         }
         for e in &wanted {
             let (title, body) = diff::describe(e, &people);
-            self.show(&e.kind, &title, &body, Some(e.pr_id.clone()));
+            self.show(&e.kind, &title, &body, Some(e.pr_id.clone()), diff::quote(e));
         }
     }
 
     /// Shows one notification: a pop-up card, or a system notification when pop-ups are off or
-    /// the system is busy, such as during a presentation.
-    fn show(&self, kind: &str, title: &str, body: &str, pr_id: Option<String>) {
+    /// the system is busy, such as during a presentation. quote is the comment's text, if any.
+    fn show(&self, kind: &str, title: &str, body: &str, pr_id: Option<String>, quote: Option<String>) {
         let (use_popup, card) = {
             let i = self.lock();
             let pr = pr_id.as_ref().and_then(|id| i.data.prs.iter().find(|p| &p.id == id));
@@ -687,6 +687,7 @@ impl Engine {
                 pr_id: pr_id.clone(),
                 url: pr.map(|p| p.url.clone()),
                 merge_label,
+                quote: quote.clone(),
                 ..Default::default()
             };
             (i.settings.popup_notifications, card)
@@ -694,7 +695,12 @@ impl Engine {
         if use_popup && popup::system_allows_popups() {
             self.popups.push(&self.app, card);
         } else {
-            self.notifier.show(&self.app, title, body, pr_id);
+            // A system notification has no room for a separate quote, so it leads the body.
+            let body = match &quote {
+                Some(q) => format!("\u{201c}{q}\u{201d}\n{body}"),
+                None => body.to_string(),
+            };
+            self.notifier.show(&self.app, title, &body, pr_id);
         }
     }
 
@@ -715,7 +721,7 @@ impl Engine {
         let prs: HashSet<&str> = queue.iter().map(|e| e.pr_id.as_str()).collect();
         let title = format!("While you were away: {} on {}", plural(queue.len(), "update"), plural(prs.len(), "PR"));
         let body: Vec<String> = queue.iter().rev().take(3).map(|e| diff::describe(e, &people).0).collect();
-        self.show("summary", &title, &body.join("\n"), only_pr(&queue));
+        self.show("summary", &title, &body.join("\n"), only_pr(&queue), None);
     }
 
     /// MW_TEST_NOTIFICATION=1 sends one notification about the first PR, to test how it looks and
@@ -729,9 +735,11 @@ impl Engine {
         };
         let Some(pr) = pr else { return };
         if ready {
-            self.show("ready_to_merge", &format!("Ready to merge: {}#{}", pr.repo, pr.number), &pr.title, Some(pr.id));
+            self.show("ready_to_merge", &format!("Ready to merge: {}#{}", pr.repo, pr.number), &pr.title, Some(pr.id), None);
         } else {
-            self.show("test", "Test notification from Mergewatch", &format!("Select this to open {} #{} in Mergewatch.", pr.repo, pr.number), Some(pr.id));
+            // Quotes the PR's latest comment, to show how comment text looks.
+            let quote = pr.comments.last().map(|c| github::shorten(&c.body, 160)).filter(|q| !q.is_empty());
+            self.show("test", "Test notification from Mergewatch", &format!("Select this to open {} #{} in Mergewatch.", pr.repo, pr.number), Some(pr.id), quote);
         }
     }
 

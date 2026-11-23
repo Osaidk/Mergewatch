@@ -137,7 +137,7 @@
     }
     const node = el('article', {
       class: `card ${card.kind}`, tabindex: '0',
-      'aria-label': `${card.title}. ${card.body}`,
+      'aria-label': [card.title, card.quote && `“${card.quote}”`, card.body].filter(Boolean).join('. '),
       title: 'Show in Mergewatch',
       onclick: () => { invoke('popup_open', { prId: card.prId }); dismiss(id, OPEN_HOLD_MS); },
       onkeydown: (e) => { if (e.key === 'Enter' && e.target === node) node.click(); if (e.key === 'Escape') dismiss(id); }
@@ -152,6 +152,7 @@
         })
       ]),
       el('p', { class: 'title', text: card.title }),
+      card.quote ? el('blockquote', { class: 'quote', text: card.quote }) : null,
       card.body ? el('p', { class: 'body', text: card.body }) : null,
       note,
       actions.length ? el('div', { class: 'actions' }, actions) : null
