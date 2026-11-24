@@ -396,7 +396,9 @@ Shortcuts work when you're not typing in a field.
   500, L under 1,000, and XL 1,000 or more. The same sizes show on each PR row.
 - **Rounds of changes:** Change requests by people before the PR merged.
 - **Activity by day:** Commits come from commit search, up to 300. Days follow
-  your computer's time zone.
+  your computer's time zone. Beside the calendar, or under it in a narrow
+  window, are your active days, longest streak of active days, busiest day,
+  average activity on an active day, and activity by weekday.
 - **Waiting on your review:** Includes requests to teams you belong to.
 - **API use:** One load uses about 15 to 35 requests and is cached for 6 hours.
   Reload refreshes it, at most once a minute. **Summary**, **Commits per week**,

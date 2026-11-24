@@ -420,6 +420,47 @@
     return out;
   }
 
+  /** The summary's narrowest width beside the grid, in pixels. Matches .heat-side in styles.css.
+   *  The summary takes whatever room the grid leaves. */
+  const SIDE_WIDTH = 280;
+
+  /** Facts about the period beside the heatmap: active days, the longest run of active days,
+   *  the busiest day, and activity by weekday. days: [{ d, t }] inside the period, oldest first. */
+  function heatSummary(days, sum) {
+    const active = days.filter((x) => sum(x.t) > 0);
+    let streak = 0;
+    let run = 0;
+    for (const x of days) {
+      run = sum(x.t) > 0 ? run + 1 : 0;
+      streak = Math.max(streak, run);
+    }
+    const busiest = active.reduce((best, x) => (!best || sum(x.t) > sum(best.t) ? x : best), null);
+    const total = active.reduce((n, x) => n + sum(x.t), 0);
+    const fact = (label, value, title) => el('div', { class: 'heat-fact', title: title || '' }, [
+      el('span', { class: 'heat-fact-label', text: label }),
+      el('strong', { text: value })
+    ]);
+    const facts = el('div', { class: 'heat-facts' }, [
+      fact('Active days', `${num.format(active.length)} of ${num.format(days.length)}`),
+      fact('Longest streak', `${streak} day${streak === 1 ? '' : 's'}`, 'The most days in a row with at least one commit or review'),
+      fact('Busiest day', busiest ? `${num.format(sum(busiest.t))} on ${busiest.d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}` : 'None',
+        busiest ? dayLabel(busiest.d) : ''),
+      fact('Per active day', active.length ? (total / active.length).toFixed(1) : '0', 'Commits and reviews on an average day with any activity')
+    ]);
+
+    // Activity by weekday, Monday first, since most work happens on weekdays.
+    const byWeekday = [0, 0, 0, 0, 0, 0, 0];
+    for (const x of days) byWeekday[x.d.getDay()] += sum(x.t);
+    const order = [1, 2, 3, 4, 5, 6, 0];
+    const names = order.map((i) => new Date(2026, 0, 4 + i).toLocaleDateString(undefined, { weekday: 'short' }));
+    const bars = el('ol', { class: 'bars heat-weekdays', 'aria-label': 'Activity by weekday' });
+    metricBars(bars, order.map((i, k) => ({
+      name: names[k], value: byWeekday[i], text: num.format(byWeekday[i]), unit: '',
+      title: `${num.format(byWeekday[i])} commits and reviews on ${new Date(2026, 0, 4 + i).toLocaleDateString(undefined, { weekday: 'long' })}s`
+    })), 'No activity in this period.');
+    return el('div', { class: 'heat-side' }, [facts, el('h3', { class: 'heat-side-title', text: 'By weekday' }), bars]);
+  }
+
   /** A calendar grid: one column per week, one row per weekday, darker for busier days. */
   function renderHeat(r) {
     const host = document.getElementById('an-heat');
@@ -438,13 +479,16 @@
     const level = (v) => (v === 0 ? 0 : Math.min(4, Math.ceil((v / max) * 4)));
     const from = new Date(r.from);
 
-    // Cells grow to fill the panel for short ranges, between 11 and 22 pixels.
+    // Cells grow to fill their room, between 11 and 32 pixels. A summary sits beside the grid
+    // when the card is wide enough, and under it otherwise.
     const gap = 3;
     const left = 30;
     const topPad = 18;
     const cols = Math.ceil(days.length / 7);
-    const room = Math.max(200, host.clientWidth - 30);
-    const cell = Math.max(11, Math.min(22, Math.floor((room - left) / cols) - gap));
+    const width = Math.max(200, host.clientWidth - 28);
+    const beside = width >= 720;
+    const room = beside ? width - SIDE_WIDTH - 32 : width;
+    const cell = Math.max(11, Math.min(32, Math.floor((room - left) / cols) - gap));
     const W = left + cols * (cell + gap);
     const H = topPad + 7 * (cell + gap);
     const activeDays = totals.filter((t) => sum(t) > 0).length;
@@ -489,7 +533,13 @@
       ...[0, 1, 2, 3, 4].map((l) => el('span', { class: `heat-key l${l}`, 'aria-hidden': 'true' })),
       el('span', { text: 'More' })
     ]);
-    host.replaceChildren(el('div', { class: 'heat-scroll' }, [svg]), legend);
+    const inRange = days.map((d, i) => ({ d, t: totals[i] })).filter(({ d }) => d >= new Date(from.getFullYear(), from.getMonth(), from.getDate()) && d <= end);
+    host.replaceChildren(
+      el('div', { class: `heat-body${beside ? ' beside' : ''}` }, [
+        el('div', { class: 'heat-grid' }, [el('div', { class: 'heat-scroll' }, [svg]), legend]),
+        heatSummary(inRange, sum)
+      ])
+    );
 
     const parts = [];
     if (heat.commitsAvailable) parts.push(`${num.format(commitTotal)} commit${commitTotal === 1 ? '' : 's'}`);
