@@ -1475,7 +1475,6 @@ dialog.review-dialog { width: min(520px, calc(100vw - 32px)); }
   display: flex;
   align-items: center;
   gap: 10px;
-  max-width: 1180px;
   padding: 6px 8px 6px 14px;
   border: 1px solid color-mix(in srgb, var(--green) 30%, var(--border-muted));
   border-radius: var(--radius);
@@ -1483,7 +1482,13 @@ dialog.review-dialog { width: min(520px, calc(100vw - 32px)); }
   font-weight: 500;
 }
 .br-notice > svg { color: var(--green); }
-.br-list { display: flex; flex-direction: column; gap: 12px; width: 100%; max-width: 1180px; }
+.br-list { display: flex; flex-direction: column; gap: 12px; width: 100%; }
+/* Repository or feature blocks, in columns that fill the window. */
+.br-blocks { display: flex; align-items: flex-start; gap: 12px; }
+.br-col { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 12px; }
+/* One-repository branches in feature view flow into columns too. */
+.br-singles .br-rows { display: grid; grid-template-columns: repeat(auto-fill, minmax(440px, 1fr)); margin-top: -1px; }
+.br-singles .br-row { border-top: 1px solid var(--border-muted); }
 
 .br-section { margin: 6px 2px -4px; font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
 .br-section-note { margin: 0 2px; color: var(--faint); font-size: 12px; }
@@ -1515,10 +1520,11 @@ dialog.review-dialog { width: min(520px, calc(100vw - 32px)); }
 .br-rows { list-style: none; margin: 0; padding: 0; }
 .br-row {
   display: grid;
-  grid-template-columns: 15px 24px minmax(0, 1fr) auto auto;
+  grid-template-columns: 15px 24px minmax(0, 1fr) auto;
   align-items: center;
   gap: 2px 10px;
   padding: 8px 12px 8px 16px;
+  background: var(--panel);
 }
 .br-row + .br-row { border-top: 1px solid var(--border-muted); }
 .br-row:hover { background: var(--subtle); }
@@ -1537,15 +1543,17 @@ button.label.br-shared:hover { background: color-mix(in srgb, var(--purple) 18%,
 .br-headline { flex: 0 1 auto; }
 .br-who { flex: 0 0 auto; color: var(--faint); }
 .br-row.is-stale .br-age { color: var(--amber); }
-.br-side { display: flex; align-items: center; gap: 12px; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.br-side { grid-area: 1 / 4; display: flex; align-items: center; justify-content: flex-end; gap: 12px; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .br-abs { display: inline-flex; gap: 8px; }
 .br-ab { display: inline-flex; align-items: center; gap: 2px; color: var(--text); }
 .br-ab.muted { color: var(--faint); }
 .br-ab svg { width: 12px; height: 12px; }
 .br-age { min-width: 32px; text-align: right; color: var(--faint); }
-.br-actions { display: flex; opacity: 0; transition: opacity 0.12s var(--ease); }
+/* Sits over the counts on hover, so the row doesn't save room for it. */
+.br-actions { grid-area: 1 / 4; justify-self: end; display: flex; padding-left: 6px; background: inherit; opacity: 0; transition: opacity 0.12s var(--ease); }
 .br-actions .icon-btn { width: 28px; height: 28px; }
 .br-row:hover .br-actions, .br-row:focus-within .br-actions { opacity: 1; }
+.br-row:hover > .br-side, .br-row:focus-within > .br-side { visibility: hidden; }
 
 .br-commits { grid-column: 3 / -1; margin: 6px 0 2px; padding: 8px 12px; border-left: 2px solid var(--border); background: var(--subtle); border-radius: 0 var(--radius-sm) var(--radius-sm) 0; }
 .br-row:hover .br-commits, .br-row.selected .br-commits { background: var(--panel); }
@@ -1566,7 +1574,7 @@ button.label.br-shared:hover { background: color-mix(in srgb, var(--purple) 18%,
 .br-skel-row span:last-child { width: 62%; height: 8px; }
 @keyframes pulse { 50% { opacity: 0.45; } }
 
-.br-pruned { padding: 0; max-width: 1180px; }
+.br-pruned { padding: 0; }
 .br-pruned > summary { padding: 10px 16px; cursor: pointer; font-weight: 600; display: flex; align-items: center; gap: 6px; }
 .br-pruned-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0 12px 8px 16px; }
 .br-pruned-head .br-section-note { flex: 1; margin: 0; }
@@ -1585,7 +1593,6 @@ button.label.br-shared:hover { background: color-mix(in srgb, var(--purple) 18%,
   flex-wrap: wrap;
   align-items: center;
   gap: 8px 14px;
-  max-width: 1180px;
   margin-top: auto;
   padding: 10px 12px 10px 16px;
   border: 1px solid var(--border-muted);
@@ -1612,7 +1619,8 @@ button.label.br-shared:hover { background: color-mix(in srgb, var(--purple) 18%,
 
 @media (max-width: 760px) {
   .br-row { grid-template-columns: 15px 24px minmax(0, 1fr); }
-  .br-side { grid-column: 3; }
+  .br-side { grid-area: auto / 3; justify-content: flex-start; }
+  .br-singles .br-rows { grid-template-columns: minmax(0, 1fr); }
   .br-actions { display: none; }
   .br-sub { flex-wrap: wrap; }
   #br-q { width: 100%; flex: 1 1 160px; }

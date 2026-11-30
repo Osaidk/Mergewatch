@@ -406,6 +406,34 @@
 
   // ---------- Groups ----------
 
+  /** The narrowest a block gets before the grid drops a column. */
+  const BLOCK_MIN = 440;
+  const BLOCK_GAP = 12;
+  let columnCount = 0;
+
+  function columnsFor(blocks) {
+    const width = $('br-list').clientWidth || BLOCK_MIN;
+    return Math.max(1, Math.min(blocks, Math.floor((width + BLOCK_GAP) / (BLOCK_MIN + BLOCK_GAP))));
+  }
+
+  /**
+   * Lays blocks out in columns, each going to the shortest column so far. Sizes come from
+   * row counts, not from the page, so a block stays put when you open its commits or
+   * collapse it.
+   */
+  function masonry(blocks, sizes) {
+    const n = columnsFor(blocks.length);
+    columnCount = n;
+    const cols = Array.from({ length: n }, () => el('div', { class: 'br-col' }));
+    const heights = new Array(n).fill(0);
+    blocks.forEach((block, i) => {
+      const c = heights.indexOf(Math.min(...heights));
+      cols[c].append(block);
+      heights[c] += sizes[i] + 2;
+    });
+    return el('div', { class: 'br-blocks' }, cols);
+  }
+
   function repoGroups(list, counts) {
     const byRepo = new Map();
     for (const b of list) {
@@ -414,7 +442,7 @@
     }
     const latest = (bs) => bs.reduce((m, b) => (b.date && b.date > m ? b.date : m), '');
     const repos = [...byRepo.entries()].sort((a, b) => latest(b[1]).localeCompare(latest(a[1])));
-    return repos.map(([name, bs]) => {
+    const blocks = repos.map(([name, bs]) => {
       const repo = data.repos.find((r) => r.repo === name);
       const gkey = `repo:${name}`;
       const isCollapsed = collapsed.has(gkey);
@@ -434,6 +462,7 @@
         isCollapsed ? null : el('ul', { class: 'br-rows' }, bs.map((b) => row(b, { showName: true, counts })))
       ]);
     });
+    return masonry(blocks, repos.map(([, bs]) => bs.length));
   }
 
   function featureTally(bs) {
@@ -450,12 +479,13 @@
     if (features.length) {
       out.push(el('h3', { class: 'br-section', text: `Shared across repositories · ${features.length}` }));
       out.push(el('p', { class: 'br-section-note', text: 'Branches with the same name in several repositories, which usually make up one feature.' }));
+      const blocks = [];
       for (const f of features) {
         const gkey = `feature:${f.name}`;
         const isCollapsed = collapsed.has(gkey);
         const st = featureTally(f.branches);
         if (!isCollapsed) order.push(...f.branches.filter(prunable).map(Core.keyOf));
-        out.push(el('section', { class: 'panel br-group br-feature', 'data-feature': f.name }, [
+        blocks.push(el('section', { class: 'panel br-group br-feature', 'data-feature': f.name }, [
           el('header', { class: 'br-group-head' }, [
             groupCheckbox(f.branches, `Select ${f.name} in every repository`),
             collapseButton(gkey, f.name),
@@ -468,6 +498,7 @@
           isCollapsed ? null : el('ul', { class: 'br-rows' }, f.branches.map((b) => row(b, { showRepo: true, showName: false })))
         ]));
       }
+      out.push(masonry(blocks, features.map((f) => f.branches.length)));
     }
     if (singles.length) {
       out.push(el('h3', { class: 'br-section', text: `In one repository · ${singles.length}` }));
@@ -541,7 +572,7 @@
 
     const nodes = [];
     if (!data || (!data.repos.some((r) => r.loaded) && loading)) {
-      nodes.push(skeleton(), skeleton());
+      nodes.push(masonry([skeleton(), skeleton(), skeleton()], [6, 6, 6]));
     } else if (!shown.length) {
       const anyMine = allBranches().some((b) => b.mine && !b.isDefault);
       if (loading) nodes.push(skeleton());
@@ -557,7 +588,7 @@
     } else if (prefs.group === 'feature') {
       nodes.push(...featureGroups(shown));
     } else {
-      nodes.push(...repoGroups(shown, Core.nameCounts(inScope)));
+      nodes.push(repoGroups(shown, Core.nameCounts(inScope)));
     }
     if (data && !loading) {
       const failed = data.repos.filter((r) => r.error);
@@ -810,6 +841,12 @@
   $('br-restore-all').addEventListener('click', (e) => restore(pruned, e.currentTarget));
   $('prune-form').addEventListener('submit', (e) => { e.preventDefault(); runPrune(); });
   $('prune-cancel').addEventListener('click', () => $('prune-dialog').close());
+
+  // Lays the blocks out again when the window gains or loses room for a column.
+  new ResizeObserver(() => {
+    const blocks = document.querySelectorAll('#br-list .br-blocks > .br-col > .br-group').length;
+    if (blocks && columnsFor(blocks) !== columnCount) scheduleRender();
+  }).observe($('br-list'));
 
   window.BranchesView = {
     show() {

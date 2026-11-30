@@ -243,12 +243,13 @@ pushed to or belong to, and lets you prune the ones you no longer need. A branch
 is yours when you made its latest commit or its pull request. To see every
 branch in those repositories, select **Everyone's**.
 
-- **By repository:** Each repository lists its branches, newest first. A branch
+- **By repository:** Each repository is a block that lists its branches, newest
+  first. The blocks fill as many columns as the window has room for. A branch
   whose name also exists in other repositories shows **In 3 repos**; select it
   to see them together.
 - **By feature:** Branches with the same name in several repositories are
-  grouped, because they usually make up one feature. Branches in one repository
-  are listed after them.
+  grouped into blocks, because they usually make up one feature. Branches in one
+  repository are listed after them, in columns.
 - **Status:** Each branch shows where it stands. **Merged** means every commit
   is in the default branch, or its pull request merged with the branch's latest
   commit, as after a squash merge. **Not merged**, **PR closed**, and **Open
