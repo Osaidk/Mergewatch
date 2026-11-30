@@ -10,8 +10,8 @@ use tauri::{AppHandle, State};
 type Eng<'a> = State<'a, Arc<Engine>>;
 
 #[tauri::command]
-pub fn get_state(engine: Eng<'_>) -> Value {
-    engine.snapshot_for_window()
+pub async fn get_state(engine: Eng<'_>) -> Result<Value, String> {
+    Ok(engine.snapshot_for_window())
 }
 
 #[tauri::command]
@@ -22,6 +22,7 @@ pub async fn save_settings(app: AppHandle, engine: Eng<'_>, input: Value) -> Res
         settings::write_token(&token)?;
     }
     let has_token = settings::read_token().is_some();
+    engine.forget_token();
     apply_start_at_login(&app, next.start_at_login);
     let mut next = next;
     // An unusable shortcut keeps the one that worked, and Settings says why.
@@ -55,13 +56,14 @@ pub async fn save_settings(app: AppHandle, engine: Eng<'_>, input: Value) -> Res
 }
 
 #[tauri::command]
-pub fn mute_repo(engine: Eng<'_>, repo: String, muted: bool) {
+pub async fn mute_repo(engine: Eng<'_>, repo: String, muted: bool) -> Result<(), String> {
     engine.mute_repo(&repo, muted);
+    Ok(())
 }
 
 #[tauri::command]
-pub fn save_views(engine: Eng<'_>, views: Value) -> Value {
-    engine.save_views(&views)
+pub async fn save_views(engine: Eng<'_>, views: Value) -> Result<Value, String> {
+    Ok(engine.save_views(&views))
 }
 
 #[tauri::command]
@@ -91,7 +93,7 @@ pub async fn resolve_thread(engine: Eng<'_>, pr_id: String, thread_id: String) -
 
 /// Saves the theme ("system", "light", or "dark") and applies it to the window's title bar.
 #[tauri::command]
-pub fn set_theme(app: AppHandle, engine: Eng<'_>, theme: String) -> Result<String, String> {
+pub async fn set_theme(app: AppHandle, engine: Eng<'_>, theme: String) -> Result<String, String> {
     use tauri::Manager;
     let theme = settings::clean_theme(&theme).ok_or("Unknown theme.")?;
     let next = {
@@ -201,7 +203,7 @@ pub async fn test_connection(engine: Eng<'_>, input: Value) -> Result<Value, Str
     let typed = input["token"].as_str().map(str::trim).filter(|t| !t.is_empty() && trial.token_source == "pat");
     let token = match typed {
         Some(t) => Ok(t.to_string()),
-        None => engine.token(&trial).await,
+        None => engine.fresh_token(&trial).await,
     };
     let result = match token {
         Ok(token) => github::fetch_pull_requests(&trial.host, &token, false, "test").await,
@@ -221,38 +223,43 @@ pub fn poll_now(engine: Eng<'_>) {
 
 /// Opens only https links on the configured GitHub host.
 #[tauri::command]
-pub fn open_pr(app: AppHandle, engine: Eng<'_>, url: String, pr_id: Option<String>) -> bool {
-    use tauri_plugin_opener::OpenerExt;
-    let host = engine.lock().settings.host.clone();
-    let allowed = reqwest::Url::parse(&github::web_origin(&host)).ok().and_then(|u| u.host_str().map(str::to_string));
-    let ok = reqwest::Url::parse(&url)
-        .ok()
-        .is_some_and(|u| u.scheme() == "https" && u.host_str().map(str::to_string) == allowed);
-    if !ok {
-        return false;
-    }
-    if app.opener().open_url(&url, None::<&str>).is_err() {
-        return false;
-    }
-    if let Some(id) = pr_id.filter(|id| !id.is_empty()) {
-        engine.mark_read(&id);
-    }
-    true
+pub async fn open_pr(app: AppHandle, engine: Eng<'_>, url: String, pr_id: Option<String>) -> Result<bool, String> {
+    Ok((|| {
+        use tauri_plugin_opener::OpenerExt;
+        let host = engine.lock().settings.host.clone();
+        let allowed = reqwest::Url::parse(&github::web_origin(&host)).ok().and_then(|u| u.host_str().map(str::to_string));
+        let ok = reqwest::Url::parse(&url)
+            .ok()
+            .is_some_and(|u| u.scheme() == "https" && u.host_str().map(str::to_string) == allowed);
+        if !ok {
+            return false;
+        }
+        if app.opener().open_url(&url, None::<&str>).is_err() {
+            return false;
+        }
+        if let Some(id) = pr_id.filter(|id| !id.is_empty()) {
+            engine.mark_read(&id);
+        }
+        true
+    })())
 }
 
 #[tauri::command]
-pub fn mark_read(engine: Eng<'_>, pr_id: String) {
+pub async fn mark_read(engine: Eng<'_>, pr_id: String) -> Result<(), String> {
     engine.mark_read(&pr_id);
+    Ok(())
 }
 
 #[tauri::command]
-pub fn snooze(engine: Eng<'_>, pr_id: String, mode: String) {
+pub async fn snooze(engine: Eng<'_>, pr_id: String, mode: String) -> Result<(), String> {
     engine.set_snooze(&pr_id, &mode);
+    Ok(())
 }
 
 #[tauri::command]
-pub fn clear_activity(engine: Eng<'_>) {
+pub async fn clear_activity(engine: Eng<'_>) -> Result<(), String> {
     engine.clear_activity();
+    Ok(())
 }
 
 #[tauri::command]
@@ -266,7 +273,7 @@ pub async fn set_draft(engine: Eng<'_>, pr_id: String, draft: bool) -> Result<Va
 }
 
 #[tauri::command]
-pub fn save_layout(engine: Eng<'_>, layout: Value) -> Value {
+pub async fn save_layout(engine: Eng<'_>, layout: Value) -> Result<Value, String> {
     let next = {
         let mut i = engine.lock();
         i.settings.analytics_layout = settings::sanitize_layout(&layout);
@@ -274,8 +281,11 @@ pub fn save_layout(engine: Eng<'_>, layout: Value) -> Value {
     };
     engine.save_settings_file(&next);
     engine.broadcast();
-    serde_json::to_value(&next.analytics_layout).unwrap_or(Value::Null)
+    Ok(serde_json::to_value(&next.analytics_layout).unwrap_or(Value::Null))
 }
+
+// Commands that aren't async run on the window's thread in Tauri, so the ones that touch the
+// engine's state or files are async and run in the background instead.
 
 // ---------- Analytics ----------
 // Analytics are computed in the window, since they're needed only while it's open. Their
@@ -311,15 +321,16 @@ pub async fn github_rest(engine: Eng<'_>, path: String, accept: Option<String>) 
 }
 
 #[tauri::command]
-pub fn analytics_cache_load(engine: Eng<'_>) -> Value {
+pub async fn analytics_cache_load(engine: Eng<'_>) -> Result<Value, String> {
     let v: Value = store::read_json(&engine.dir, "analytics-cache.json");
-    if v.is_object() { v } else { json!({}) }
+    Ok(if v.is_object() { v } else { json!({}) })
 }
 
 #[tauri::command]
-pub fn analytics_cache_save(engine: Eng<'_>, cache: Value) {
+pub async fn analytics_cache_save(engine: Eng<'_>, cache: Value) -> Result<(), String> {
     store::write_json(&engine.dir, "analytics-cache.json", &cache);
     engine.broadcast(); // Updates the request counts in Settings.
+    Ok(())
 }
 
 /// Saves the CSV the window built. You pick the location in the system save dialog.
@@ -371,15 +382,15 @@ pub async fn restore_branches(engine: Eng<'_>, items: Vec<branches::BranchRef>) 
 
 /// Branches pruned in the last 30 days, newest first.
 #[tauri::command]
-pub fn pruned_branches(engine: Eng<'_>) -> Value {
+pub async fn pruned_branches(engine: Eng<'_>) -> Result<Value, String> {
     let host = engine.lock().settings.host.clone();
-    json!(branches::recent(&engine.dir, &host))
+    Ok(json!(branches::recent(&engine.dir, &host)))
 }
 
 /// Forgets a pruned branch without restoring it.
 #[tauri::command]
-pub fn forget_pruned(engine: Eng<'_>, items: Vec<branches::BranchRef>) -> Value {
+pub async fn forget_pruned(engine: Eng<'_>, items: Vec<branches::BranchRef>) -> Result<Value, String> {
     let host = engine.lock().settings.host.clone();
     branches::remember(&engine.dir, &host, &[], &items);
-    json!(branches::recent(&engine.dir, &host))
+    Ok(json!(branches::recent(&engine.dir, &host)))
 }

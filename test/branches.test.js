@@ -124,11 +124,26 @@ test('Shift-click range in either direction', () => {
   assert.deepEqual(C.range(order, 'x', 'c'), ['c']);
 });
 
-test('the comparison query has one variable per branch', () => {
-  const q = C.compareQuery(3);
-  assert.match(q, /\$h0: String!, \$h1: String!, \$h2: String!/);
-  assert.match(q, /b2: compare\(headRef: \$h2\)/);
-  assert.doesNotMatch(q, /\$h3/);
+test('the comparison query covers several repositories, one variable per branch', () => {
+  const q = C.compareQuery([2, 1]);
+  assert.match(q, /\$o0: String!, \$n0: String!, \$h0_0: String!, \$h0_1: String!, \$o1: String!, \$n1: String!, \$h1_0: String!/);
+  assert.match(q, /c0: repository\(owner: \$o0, name: \$n0\)/);
+  assert.match(q, /b1: compare\(headRef: \$h0_1\)/);
+  assert.match(q, /c1: repository[\s\S]*b0: compare\(headRef: \$h1_0\)/);
+  assert.doesNotMatch(q, /\$h1_1|\$o2/);
+});
+
+test('the branches query reads several repositories at once', () => {
+  const q = C.branchesQuery(3);
+  assert.match(q, /query\(\$o0: String!, \$n0: String!, \$o1: String!, \$n1: String!, \$o2: String!, \$n2: String!\)/);
+  assert.match(q, /r2: repository\(owner: \$o2, name: \$n2\)/);
+  assert.equal((q.match(/refs\(/g) || []).length, 3);
+  assert.doesNotMatch(q, /\$after/);
+});
+
+test('chunks splits a list into pieces', () => {
+  assert.deepEqual(C.chunks([1, 2, 3, 4, 5], 2), [[1, 2], [3, 4], [5]]);
+  assert.deepEqual(C.chunks([], 2), []);
 });
 
 test('pool runs every job, a few at a time', async () => {

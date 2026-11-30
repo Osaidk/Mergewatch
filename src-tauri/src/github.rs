@@ -88,6 +88,14 @@ pub async fn token_from_gh_cli(host: &str) -> Result<String, GhError> {
     }
 }
 
+/// Set when GitHub rejects a token, so the engine reads a new one instead of its cached copy.
+pub static TOKEN_REJECTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn rejected() -> GhError {
+    TOKEN_REJECTED.store(true, std::sync::atomic::Ordering::Relaxed);
+    GhError::new("GitHub rejected the token (401). Check the token or sign in again.")
+}
+
 static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
     reqwest::Client::builder()
         .user_agent("mergewatch")
@@ -127,7 +135,7 @@ pub async fn graphql(host: &str, token: &str, query: &str, variables: Value, pur
     let req = CLIENT.post(&url).bearer_auth(token).json(&json!({ "query": query, "variables": variables }));
     let res = send(req, &url, purpose).await?;
     match res.status().as_u16() {
-        401 => return Err(GhError::new("GitHub rejected the token (401). Check the token or sign in again.")),
+        401 => return Err(rejected()),
         403 | 429 => return Err(rate_limit_error(&res, "GraphQL")),
         s if !(200..300).contains(&s) => return Err(GhError::new(format!("GitHub returned HTTP {s}."))),
         _ => {}
@@ -142,7 +150,7 @@ pub async fn graphql(host: &str, token: &str, query: &str, variables: Value, pur
 
 fn read_error(res: &reqwest::Response) -> Option<GhError> {
     match res.status().as_u16() {
-        401 => Some(GhError::new("GitHub rejected the token (401). Check the token or sign in again.")),
+        401 => Some(rejected()),
         403 | 429 => Some(rate_limit_error(res, "REST")),
         _ => None,
     }
@@ -183,7 +191,7 @@ pub async fn rest_send(host: &str, token: &str, method: reqwest::Method, path: &
     }
     let message = value["message"].as_str().unwrap_or("").to_string();
     Err(GhError::new(match status {
-        401 => "GitHub rejected the token (401). Check the token or sign in again.".to_string(),
+        401 => rejected().message,
         403 | 404 if message.is_empty() => format!("GitHub refused the change ({status}). The token might not have write access."),
         _ if message.is_empty() => format!("GitHub returned HTTP {status}."),
         _ => format!("{message} ({status})."),

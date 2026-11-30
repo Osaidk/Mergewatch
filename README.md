@@ -284,20 +284,35 @@ your repositories, no changes to them, and no inbound network access.
 Each check is one GraphQL request that costs about 4 points of GitHub's
 5,000-point hourly limit, or about 7 when it includes PRs that request your
 review, plus a little more for the search for PRs you reviewed. Opening **Branches**
-costs about 1 point per repository, plus 1 for every 25 branches compared.
+costs about 1 point per repository. It reads six repositories per request and
+compares up to 50 branches per request, across repositories, so 24 repositories
+take about 10 requests.
 Review threads are fetched in a separate request, only for your PRs
 that changed since the last check, for about 1 point. Comment text comes in
 the same requests at no extra cost, because GitHub charges by the number of
 items a query can return, not by their size. Branch comparisons run
 every 10 minutes, and the merged-PR search and the release tracker every 15
 minutes, about 1 point each. Branch rules come from the REST API, which has its
-own limit, once an hour per branch. At the default 60-second interval, the app
-uses about 250 points per hour. Your own comments
+own limit, once an hour per branch, a few at a time. At the default 60-second
+interval, the app uses about 250 points per hour. Your own comments
 and reviews never produce notifications. If GitHub's rate limit runs low, the
 app waits until the limit resets.
 
 The app remembers what it has already seen. If it was closed or your computer
 was asleep, it reports what happened in the meantime on the next check.
+
+While you're away, the app checks less often. You're away when the window isn't
+on screen and you haven't used the keyboard or mouse for 10 minutes, including
+while the computer is locked. Checks then wait at least 5 minutes. When you come
+back, a check that's due runs within 15 seconds. This is on Windows only.
+
+The app reads the token from GitHub CLI or the credential store once, and reuses
+it for 30 minutes, or until GitHub rejects it. Starting GitHub CLI for every
+request would start a process each time, which can show the busy pointer on
+Windows.
+
+Polling and file writes run on background threads, so the window never waits
+for GitHub or the disk. A check that finds no changes doesn't redraw the window.
 
 The engine is written in Rust and runs in the app's main process: polling,
 change detection, notifications, the tray, snooze, quiet hours, settings, the
@@ -538,7 +553,8 @@ they're set.
 - **`MW_NO_NOTIFY`:** When set to `1`, sends no notifications.
 - **`MW_LOG_REQUESTS`:** When set to `1`, prints each GitHub request to standard
   error: the first line of each GraphQL query, then the time, purpose, status,
-  and URL. Use it to check what a change costs.
+  and URL. It also prints each time the app reads the token. Use it to check
+  what a change costs.
 - **`MW_TEST_NOTIFICATION`:** When set to `1`, sends one notification about the
   first PR shortly after the app starts, even with `MW_NO_NOTIFY`. When set to
   `ready`, sends a ready-to-merge notification about your first PR, with a

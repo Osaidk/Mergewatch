@@ -121,6 +121,7 @@
       return () => progressListeners.delete(callback);
     },
     onFocusPr: (callback) => subscribe('pr:focus', (id) => callback(String(id))),
-    onState: (callback) => subscribe('state', callback)
+    onState: (callback) => subscribe('state', callback),
+    onPolling: (callback) => subscribe('polling', callback)
   };
 })();

@@ -15,6 +15,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
+use futures_util::stream::{self, StreamExt};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -34,6 +35,17 @@ const RULES_TTL_MS: i64 = 60 * 60 * 1000;
 /// The base branch moves without the PR changing, so "behind" is checked every 10 minutes.
 const BEHIND_TTL_MS: i64 = 10 * 60 * 1000;
 const MAX_JOB_CACHE: usize = 100;
+/// How long a token is reused before it's read again from GitHub CLI or the credential store.
+/// Reading it from GitHub CLI starts a process, which can show the busy pointer on Windows.
+const TOKEN_TTL_MS: i64 = 30 * 60 * 1000;
+/// While the window is closed and you haven't used the computer for this long, you're away.
+const AWAY_AFTER_MS: i64 = 10 * 60 * 1000;
+/// How often to check while you're away, unless the interval is longer already.
+const AWAY_INTERVAL_MS: i64 = 5 * 60 * 1000;
+/// How often to look at whether you've gone away or come back, while waiting for a check.
+const AWAY_LOOK_MS: i64 = 15 * 1000;
+/// Requests sent at once by checks that need one request per repository or commit.
+const PARALLEL: usize = 6;
 
 #[derive(Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -85,6 +97,8 @@ pub struct Engine {
     pub popups: Popups,
     /// Test runs set MW_NO_NOTIFY=1, so they never notify.
     silent: bool,
+    /// The last token read: (token source and host, token, when read).
+    token_cache: Mutex<Option<(String, String, i64)>>,
 }
 
 /// The merge method to use on a PR: the one asked for, or the one you used last in the
@@ -164,6 +178,7 @@ impl Engine {
             notifier: Notifier::default(),
             popups: Popups::default(),
             silent: std::env::var("MW_NO_NOTIFY").is_ok_and(|v| v == "1"),
+            token_cache: Mutex::new(None),
         })
     }
 
@@ -172,11 +187,11 @@ impl Engine {
     }
 
     fn save_state(&self, inner: &Inner) {
-        store::write_json(&self.dir, "state.json", &inner.state);
+        store::write_json_later(&self.dir, "state.json", &inner.state);
     }
 
     pub fn save_settings_file(&self, s: &Settings) {
-        store::write_json(&self.dir, "settings.json", s);
+        store::write_json_later(&self.dir, "settings.json", s);
     }
 
     // ---------- Window messages ----------
@@ -203,6 +218,17 @@ impl Engine {
     pub fn broadcast(&self) {
         if self.app.get_webview_window(window::MAIN).is_some() {
             let _ = self.app.emit_to(window::MAIN, "state", self.snapshot_for_window());
+        }
+    }
+
+    /// Tells the window a check started or stopped, without sending the whole state.
+    fn broadcast_polling(&self) {
+        if self.app.get_webview_window(window::MAIN).is_some() {
+            let (polling, next) = {
+                let i = self.lock();
+                (i.polling, i.next_poll_at)
+            };
+            let _ = self.app.emit_to(window::MAIN, "polling", json!({ "polling": polling, "nextPollAt": next }));
         }
     }
 
@@ -251,7 +277,38 @@ impl Engine {
 
     // ---------- Polling ----------
 
+    /// The token for these settings. It's reused for 30 minutes, or until GitHub rejects it.
     pub async fn token(&self, s: &Settings) -> Result<String, GhError> {
+        let key = format!("{}|{}", s.token_source, github::normalize_host(&s.host));
+        let rejected = github::TOKEN_REJECTED.swap(false, std::sync::atomic::Ordering::Relaxed);
+        if !rejected {
+            let cache = self.token_cache.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((k, token, at)) = cache.as_ref() {
+                if *k == key && now_ms() - at < TOKEN_TTL_MS {
+                    return Ok(token.clone());
+                }
+            }
+        }
+        self.fresh_token(s).await
+    }
+
+    /// Reads the token again and keeps it for the next requests.
+    pub async fn fresh_token(&self, s: &Settings) -> Result<String, GhError> {
+        let token = self.read_token(s).await?;
+        let key = format!("{}|{}", s.token_source, github::normalize_host(&s.host));
+        *self.token_cache.lock().unwrap_or_else(|e| e.into_inner()) = Some((key, token.clone(), now_ms()));
+        Ok(token)
+    }
+
+    /// Forgets the cached token, after you change the token or where it comes from.
+    pub fn forget_token(&self) {
+        *self.token_cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    async fn read_token(&self, s: &Settings) -> Result<String, GhError> {
+        if std::env::var("MW_LOG_REQUESTS").is_ok_and(|v| v == "1") {
+            eprintln!("{} token read from {}", now_iso(), if s.token_source == "gh" { "GitHub CLI" } else { "the credential store" });
+        }
         if s.token_source == "gh" {
             github::token_from_gh_cli(&s.host).await
         } else {
@@ -265,16 +322,39 @@ impl Engine {
     }
 
     /// Checks GitHub, then waits for the interval or a request to check now. Runs until exit.
+    /// While you're away, checks wait at least 5 minutes. When you come back, a check that's
+    /// already due runs within 15 seconds.
     pub async fn run(self: Arc<Self>) {
         loop {
             let delay = self.poll_once().await.max(1000);
-            self.lock().next_poll_at = Some(now_ms() + delay);
+            let started = now_ms();
+            self.lock().next_poll_at = Some(started + delay);
             self.broadcast();
-            tokio::select! {
-                _ = tokio::time::sleep(Duration::from_millis(delay as u64)) => {}
-                _ = self.wake.notified() => {}
+            loop {
+                let wait = if self.is_away() { delay.max(AWAY_INTERVAL_MS) } else { delay };
+                self.lock().next_poll_at = Some(started + wait);
+                let left = started + wait - now_ms();
+                if left <= 0 {
+                    break;
+                }
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_millis(left.min(AWAY_LOOK_MS) as u64)) => {}
+                    _ = self.wake.notified() => break,
+                }
             }
         }
+    }
+
+    /// Whether you're away: the window isn't on screen and there's been no input for a while.
+    fn is_away(&self) -> bool {
+        if crate::idle::idle_ms() < AWAY_AFTER_MS {
+            return false;
+        }
+        let on_screen = self
+            .app
+            .get_webview_window(window::MAIN)
+            .is_some_and(|w| w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false));
+        !on_screen
     }
 
     async fn poll_once(&self) -> i64 {
@@ -283,7 +363,7 @@ impl Engine {
             i.polling = true;
             i.settings.clone()
         };
-        self.broadcast();
+        self.broadcast_polling();
         let host = github::normalize_host(&s.host);
         let base = s.interval_seconds * 1000;
         let (released, delay) = match self.check(&s, &host, base).await {
@@ -439,20 +519,28 @@ impl Engine {
     async fn add_extras(&self, s: &Settings, host: &str, token: &str, prs: &mut [Pr], now: i64) {
         if s.features.approvals {
             let pairs: BTreeSet<(String, String)> = prs.iter().filter(|p| p.relation == "author").map(|p| (p.repo.clone(), p.base_ref.clone())).collect();
-            for (repo, base) in pairs {
-                let key = format!("{repo}|{base}");
-                let fresh = self.lock().rules.get(&key).is_some_and(|(at, _)| now - at < RULES_TTL_MS);
-                if fresh {
-                    continue;
-                }
-                match github::fetch_rules(host, token, &repo, &base).await {
+            let due: Vec<(String, String)> = {
+                let i = self.lock();
+                pairs.into_iter().filter(|(repo, base)| !i.rules.get(&format!("{repo}|{base}")).is_some_and(|(at, _)| now - at < RULES_TTL_MS)).collect()
+            };
+            // One REST request per repository and branch, a few at a time.
+            let found: Vec<(String, Result<BranchRules, GhError>)> = stream::iter(due)
+                .map(|(repo, base)| async move {
+                    let r = github::fetch_rules(host, token, &repo, &base).await;
+                    (format!("{repo}|{base}"), r)
+                })
+                .buffer_unordered(PARALLEL)
+                .collect()
+                .await;
+            let mut i = self.lock();
+            for (key, r) in found {
+                match r {
                     Ok(r) => {
-                        self.lock().rules.insert(key, (now, r));
+                        i.rules.insert(key, (now, r));
                     }
-                    Err(e) => eprintln!("Could not read branch rules for {repo}: {e}"),
+                    Err(e) => eprintln!("Could not read branch rules for {key}: {e}"),
                 }
             }
-            let i = self.lock();
             for p in prs.iter_mut() {
                 p.rules = i.rules.get(&format!("{}|{}", p.repo, p.base_ref)).map(|(_, r)| r.clone());
             }
@@ -569,47 +657,11 @@ impl Engine {
                 return;
             }
         };
+        // Each merged PR needs its own comparisons, so a few are worked out at once.
         let mut found: BTreeMap<String, (Option<String>, Vec<String>)> = BTreeMap::new();
-        for m in &todo {
-            let (Some(commit), Some(t)) = (m.merge_commit.as_deref(), targets.get(&m.repo)) else { continue };
-            let mut released = m.released_in.clone();
-            if released.is_none() {
-                let mut releases: Vec<(String, String, String)> = t["releases"]["nodes"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter(|r| !r["isDraft"].as_bool().unwrap_or(false))
-                    .filter_map(|r| Some((r["publishedAt"].as_str()?.to_string(), r["tagName"].as_str()?.to_string(), r["tagCommit"]["oid"].as_str()?.to_string())))
-                    .filter(|(published, _, _)| published.as_str() >= m.merged_at.as_str())
-                    .collect();
-                releases.sort();
-                for (_, tag, oid) in releases {
-                    if self.contains(host, token, &m.repo, commit, &oid).await {
-                        released = Some(tag);
-                        break;
-                    }
-                }
-            }
-            // The newest successful deployment to each environment, made after the merge.
-            let mut latest: BTreeMap<String, (String, String)> = BTreeMap::new();
-            for d in t["deployments"]["nodes"].as_array().into_iter().flatten() {
-                let (Some(env), Some(oid), Some(at)) = (d["environment"].as_str(), d["commitOid"].as_str(), d["createdAt"].as_str()) else { continue };
-                if d["latestStatus"]["state"] != "SUCCESS" || at < m.merged_at.as_str() {
-                    continue;
-                }
-                if latest.get(env).is_none_or(|(prev, _)| at > prev.as_str()) {
-                    latest.insert(env.to_string(), (at.to_string(), oid.to_string()));
-                }
-            }
-            let mut deployed = m.deployed_to.clone();
-            for (env, (_, oid)) in latest {
-                if !deployed.contains(&env) && self.contains(host, token, &m.repo, commit, &oid).await {
-                    deployed.push(env);
-                }
-            }
-            if released != m.released_in || deployed != m.deployed_to {
-                found.insert(m.id.clone(), (released, deployed));
-            }
+        for chunk in todo.chunks(PARALLEL) {
+            let results = futures_util::future::join_all(chunk.iter().map(|m| self.release_status(host, token, m, &targets))).await;
+            found.extend(chunk.iter().zip(results).filter_map(|(m, r)| Some((m.id.clone(), r?))));
         }
         if found.is_empty() {
             return;
@@ -625,6 +677,49 @@ impl Engine {
             self.save_state(&i);
         }
         self.broadcast();
+    }
+
+    /// The first release that contains a merged PR and the environments it's deployed to, when
+    /// either changed. targets has each repository's releases and deployments.
+    async fn release_status(&self, host: &str, token: &str, m: &MergedPr, targets: &BTreeMap<String, Value>) -> Option<(Option<String>, Vec<String>)> {
+        let commit = m.merge_commit.as_deref()?;
+        let t = targets.get(&m.repo)?;
+        let mut released = m.released_in.clone();
+        if released.is_none() {
+            let mut releases: Vec<(String, String, String)> = t["releases"]["nodes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|r| !r["isDraft"].as_bool().unwrap_or(false))
+                .filter_map(|r| Some((r["publishedAt"].as_str()?.to_string(), r["tagName"].as_str()?.to_string(), r["tagCommit"]["oid"].as_str()?.to_string())))
+                .filter(|(published, _, _)| published.as_str() >= m.merged_at.as_str())
+                .collect();
+            releases.sort();
+            for (_, tag, oid) in releases {
+                if self.contains(host, token, &m.repo, commit, &oid).await {
+                    released = Some(tag);
+                    break;
+                }
+            }
+        }
+        // The newest successful deployment to each environment, made after the merge.
+        let mut latest: BTreeMap<String, (String, String)> = BTreeMap::new();
+        for d in t["deployments"]["nodes"].as_array().into_iter().flatten() {
+            let (Some(env), Some(oid), Some(at)) = (d["environment"].as_str(), d["commitOid"].as_str(), d["createdAt"].as_str()) else { continue };
+            if d["latestStatus"]["state"] != "SUCCESS" || at < m.merged_at.as_str() {
+                continue;
+            }
+            if latest.get(env).is_none_or(|(prev, _)| at > prev.as_str()) {
+                latest.insert(env.to_string(), (at.to_string(), oid.to_string()));
+            }
+        }
+        let mut deployed = m.deployed_to.clone();
+        for (env, (_, oid)) in latest {
+            if !deployed.contains(&env) && self.contains(host, token, &m.repo, commit, &oid).await {
+                deployed.push(env);
+            }
+        }
+        (released != m.released_in || deployed != m.deployed_to).then_some((released, deployed))
     }
 
     // ---------- Notifications ----------

@@ -2694,18 +2694,39 @@ document.addEventListener('keydown', (e) => {
 });
 
 // Each state has a sequence number, so an older reply never replaces a newer update.
+/** What the last state showed, to skip drawing again when a check found no changes. */
+let shownKey = '';
+let shownSettings = '';
+
 function accept(s) {
   if (current && s.seq <= current.seq) return;
+  // The update time, points left, and request counts change on every check, but only the
+  // status line and Settings show them.
+  const { lastUpdated, rateLimit, ...data } = s.data || {};
+  const settingsKey = JSON.stringify(s.settings);
+  const key = JSON.stringify([data, s.activity, s.unread, s.people, s.snoozed, s.merged, settingsKey]);
+  const changed = key !== shownKey;
+  const settingsChanged = settingsKey !== shownSettings;
+  shownKey = key;
+  shownSettings = settingsKey;
   current = s;
   applyTheme(s.settings?.theme);
   setBusy('prs', !!s.polling);
-  render();
+  if (changed) render();
+  else renderStatus();
   if ($('settings').open) renderUsage();
-  if ($('switcher').open) renderSwitcher();
+  if (changed && $('switcher').open) renderSwitcher();
   // Settings such as "Show my rank" also change the analytics view.
-  if (view === 'analytics' && window.AnalyticsView) window.AnalyticsView.rerender();
+  if (settingsChanged && view === 'analytics' && window.AnalyticsView) window.AnalyticsView.rerender();
 }
 window.api.onState(accept);
+window.api.onPolling((p) => {
+  if (!current) return;
+  current.polling = !!p.polling;
+  current.nextPollAt = p.nextPollAt;
+  setBusy('prs', current.polling);
+  renderStatus();
+});
 
 /**
  * Opened from a notification: shows the PR list and selects the PR. Clears the search and

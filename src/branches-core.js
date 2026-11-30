@@ -12,8 +12,10 @@
   const MAX_REPOS = 40;
   /** Pages of 100 branches read per repository. */
   const MAX_PAGES = 5;
-  /** Branches compared with the default branch per request. */
-  const COMPARE_CHUNK = 25;
+  /** Branches compared with the default branch per request, across repositories. */
+  const COMPARE_CHUNK = 50;
+  /** Repositories whose first page of branches comes in one request. */
+  const REPOS_PER_QUERY = 6;
   /** Requests at once. */
   const POOL = 6;
   const WRITE = new Set(['WRITE', 'MAINTAIN', 'ADMIN']);
@@ -28,10 +30,7 @@ query {
 }
 fragment Repo on Repository { nameWithOwner url pushedAt isArchived viewerPermission defaultBranchRef { name } }`;
 
-  const BRANCHES_QUERY = `
-query($owner: String!, $name: String!, $after: String) {
-  repository(owner: $owner, name: $name) {
-    refs(refPrefix: "refs/heads/", first: 100, after: $after, orderBy: {field: TAG_COMMIT_DATE, direction: DESC}) {
+  const REFS = `
       totalCount
       pageInfo { hasNextPage endCursor }
       nodes {
@@ -41,10 +40,30 @@ query($owner: String!, $name: String!, $after: String) {
         associatedPullRequests(first: 3, orderBy: {field: UPDATED_AT, direction: DESC}) {
           nodes { number title url state isDraft headRefOid author { login } }
         }
-      }
+      }`;
+  const REFS_ARGS = 'refPrefix: "refs/heads/", first: 100, orderBy: {field: TAG_COMMIT_DATE, direction: DESC}';
+
+  /** Later pages of one repository's branches. */
+  const BRANCHES_QUERY = `
+query($owner: String!, $name: String!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    refs(${REFS_ARGS}, after: $after) {${REFS}
     }
   }
 }`;
+
+  /** The first page of branches for several repositories, with two variables per repository. */
+  function branchesQuery(count) {
+    const vars = Array.from({ length: count }, (_, i) => `$o${i}: String!, $n${i}: String!`).join(', ');
+    const fields = Array.from({ length: count }, (_, i) => `r${i}: repository(owner: $o${i}, name: $n${i}) {
+    refs(${REFS_ARGS}) {${REFS}
+    }
+  }`).join('\n  ');
+    return `
+query(${vars}) {
+  ${fields}
+}`;
+  }
 
   const COMMIT = 'oid abbreviatedOid messageHeadline committedDate url author { name user { login } }';
 
@@ -59,17 +78,27 @@ query($owner: String!, $name: String!, $head: String!, $qualified: String!) {
   }
 }`;
 
-  /** The query that compares branches with the default branch, with one variable per branch. */
-  function compareQuery(count) {
-    const vars = Array.from({ length: count }, (_, i) => `$h${i}: String!`).join(', ');
-    const fields = Array.from({ length: count }, (_, i) => `b${i}: compare(headRef: $h${i}) { aheadBy behindBy }`).join('\n      ');
-    return `
-query($owner: String!, $name: String!, ${vars}) {
-  repository(owner: $owner, name: $name) {
+  /**
+   * The query that compares branches with their repository's default branch. counts has the
+   * number of branches for each repository. Each repository has two variables, and each branch one.
+   */
+  function compareQuery(counts) {
+    const vars = [];
+    const repos = counts.map((count, r) => {
+      vars.push(`$o${r}: String!`, `$n${r}: String!`);
+      const fields = Array.from({ length: count }, (_, i) => {
+        vars.push(`$h${r}_${i}: String!`);
+        return `b${i}: compare(headRef: $h${r}_${i}) { aheadBy behindBy }`;
+      });
+      return `c${r}: repository(owner: $o${r}, name: $n${r}) {
     defaultBranchRef {
-      ${fields}
+      ${fields.join('\n      ')}
     }
-  }
+  }`;
+    });
+    return `
+query(${vars.join(', ')}) {
+  ${repos.join('\n  ')}
 }`;
   }
 
@@ -264,40 +293,67 @@ query($owner: String!, $name: String!, ${vars}) {
     };
   }
 
-  /** Reads a repository's branches, up to 500. */
-  async function loadBranches(repo) {
+  /** Splits a list into pieces of at most size items. */
+  function chunks(list, size) {
     const out = [];
-    let after = null;
-    let total = 0;
-    let more = false;
-    const meta = { nameWithOwner: repo.repo, defaultBranch: repo.defaultBranch };
-    for (let page = 0; page < MAX_PAGES; page += 1) {
-      const data = await graphql(BRANCHES_QUERY, { ...split(repo.repo), after });
-      const refs = data.repository?.refs;
-      if (!refs) break;
-      total = refs.totalCount;
-      out.push(...refs.nodes.filter(Boolean).map((n) => toBranch(n, meta)));
-      more = refs.pageInfo.hasNextPage;
-      if (!more) break;
-      after = refs.pageInfo.endCursor;
-    }
-    return { branches: out, total, truncated: more };
+    for (let i = 0; i < list.length; i += size) out.push(list.slice(i, i + size));
+    return out;
   }
 
-  /** Fills in ahead and behind for branches in one repository. */
-  async function compare(repo, branches) {
-    const todo = branches.filter((b) => b.ahead == null && !b.isDefault);
-    for (let i = 0; i < todo.length; i += COMPARE_CHUNK) {
-      const chunk = todo.slice(i, i + COMPARE_CHUNK);
-      const vars = { ...split(repo.repo) };
-      chunk.forEach((b, j) => { vars[`h${j}`] = b.name; });
-      const data = await graphql(compareQuery(chunk.length), vars);
-      const d = data.repository?.defaultBranchRef || {};
-      chunk.forEach((b, j) => {
-        const c = d[`b${j}`];
-        if (c) { b.ahead = c.aheadBy; b.behind = c.behindBy; }
+  /**
+   * Reads the branches of several repositories, up to 500 each. The first page of every
+   * repository comes in one request; only repositories with more than 100 branches need more.
+   * Returns one result per repository, in order: { branches, total, truncated } or { error }.
+   */
+  async function loadBranchesMany(repos) {
+    const vars = {};
+    repos.forEach((r, i) => { const { owner, name } = split(r.repo); vars[`o${i}`] = owner; vars[`n${i}`] = name; });
+    const data = await graphql(branchesQuery(repos.length), vars);
+    return Promise.all(repos.map(async (repo, i) => {
+      let refs = data[`r${i}`]?.refs;
+      if (!refs) return { error: 'Could not read this repository.' };
+      const meta = { nameWithOwner: repo.repo, defaultBranch: repo.defaultBranch };
+      const out = [];
+      for (let page = 1; ; page += 1) {
+        out.push(...refs.nodes.filter(Boolean).map((n) => toBranch(n, meta)));
+        if (!refs.pageInfo.hasNextPage || page >= MAX_PAGES) break;
+        const next = await graphql(BRANCHES_QUERY, { ...split(repo.repo), after: refs.pageInfo.endCursor });
+        if (!next.repository?.refs) break;
+        refs = next.repository.refs;
+      }
+      return { branches: out, total: refs.totalCount, truncated: refs.pageInfo.hasNextPage };
+    }));
+  }
+
+  /**
+   * Fills in ahead and behind for branches across repositories. jobs is a list of
+   * { repo, branches }. Sends one request per 50 branches, whatever their repositories, a few at a time.
+   */
+  async function compareMany(jobs) {
+    const items = jobs.flatMap(({ repo, branches }) => branches.filter((b) => b.ahead == null && !b.isDefault).map((b) => ({ repo, b })));
+    await pool(chunks(items, COMPARE_CHUNK), async (chunk) => {
+      const groups = [];
+      for (const item of chunk) {
+        const g = groups.find((x) => x.repo === item.repo);
+        if (g) g.branches.push(item.b);
+        else groups.push({ repo: item.repo, branches: [item.b] });
+      }
+      const vars = {};
+      groups.forEach((g, r) => {
+        const { owner, name } = split(g.repo.repo);
+        vars[`o${r}`] = owner;
+        vars[`n${r}`] = name;
+        g.branches.forEach((b, i) => { vars[`h${r}_${i}`] = b.name; });
       });
-    }
+      const data = await graphql(compareQuery(groups.map((g) => g.branches.length)), vars);
+      groups.forEach((g, r) => {
+        const d = data[`c${r}`]?.defaultBranchRef || {};
+        g.branches.forEach((b, i) => {
+          const c = d[`b${i}`];
+          if (c) { b.ahead = c.aheadBy; b.behind = c.behindBy; }
+        });
+      });
+    });
   }
 
   /** A branch's commits that aren't in the default branch, or its latest commits when none. */
@@ -321,10 +377,10 @@ query($owner: String!, $name: String!, ${vars}) {
   }
 
   const api = {
-    STALE_DAYS, MAX_REPOS, FILTERS,
+    STALE_DAYS, MAX_REPOS, REPOS_PER_QUERY, FILTERS,
     keyOf, pickRepos, toBranch, isMine, statusOf, isStale, blockedReason, mainPr, matches,
-    groupByName, nameCounts, tally, risks, range, compareQuery,
-    loadRepos, loadBranches, compare, loadCommits, pool
+    groupByName, nameCounts, tally, risks, range, compareQuery, branchesQuery, chunks,
+    loadRepos, loadBranchesMany, compareMany, loadCommits, pool
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.BranchesCore = api;

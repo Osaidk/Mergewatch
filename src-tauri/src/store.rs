@@ -15,6 +15,83 @@ pub fn read_json<T: DeserializeOwned + Default>(dir: &Path, name: &str) -> T {
         .unwrap_or_default()
 }
 
+/// One file write for the background writer, or a request to say when earlier writes are done.
+enum Job {
+    Write(PathBuf, String, Vec<u8>),
+    Flush(std::sync::mpsc::Sender<()>),
+}
+
+static WRITER: std::sync::LazyLock<std::sync::Mutex<std::sync::mpsc::Sender<Job>>> = std::sync::LazyLock::new(|| {
+    let (tx, rx) = std::sync::mpsc::channel::<Job>();
+    std::thread::Builder::new()
+        .name("mergewatch-writer".into())
+        .spawn(move || {
+            while let Ok(job) = rx.recv() {
+                // Only the newest copy of each file needs writing.
+                let mut jobs = vec![job];
+                jobs.extend(rx.try_iter());
+                let mut latest: Vec<(PathBuf, String, Vec<u8>)> = Vec::new();
+                let mut done = Vec::new();
+                for job in jobs {
+                    match job {
+                        Job::Write(dir, name, bytes) => {
+                            latest.retain(|(d, n, _)| !(d == &dir && n == &name));
+                            latest.push((dir, name, bytes));
+                        }
+                        Job::Flush(reply) => done.push(reply),
+                    }
+                }
+                for (dir, name, bytes) in latest {
+                    write_bytes(&dir, &name, &bytes);
+                }
+                for reply in done {
+                    let _ = reply.send(());
+                }
+            }
+        })
+        .expect("writer thread");
+    std::sync::Mutex::new(tx)
+});
+
+/// Saves a file in the background, so a caller holding a lock doesn't wait for the disk. Writes
+/// happen in order, and only the newest copy of a file is written.
+pub fn write_json_later<T: Serialize>(dir: &Path, name: &str, value: &T) {
+    let bytes = match serde_json::to_vec_pretty(value) {
+        Ok(b) => b,
+        Err(e) => return eprintln!("Could not save {name}: {e}"),
+    };
+    let job = Job::Write(dir.to_path_buf(), name.to_string(), bytes);
+    let failed = match WRITER.lock() {
+        Ok(tx) => tx.send(job).err().map(|e| e.0),
+        Err(_) => Some(job),
+    };
+    // Without the writer thread, the file is written here instead.
+    if let Some(Job::Write(dir, name, bytes)) = failed {
+        write_bytes(&dir, &name, &bytes);
+    }
+}
+
+/// Waits, for up to two seconds, until background writes finish. Called before the app exits.
+pub fn flush() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let sent = WRITER.lock().map(|w| w.send(Job::Flush(tx)).is_ok()).unwrap_or(false);
+    if sent {
+        let _ = rx.recv_timeout(std::time::Duration::from_secs(2));
+    }
+}
+
+fn write_bytes(dir: &Path, name: &str, bytes: &[u8]) {
+    let result = (|| -> std::io::Result<()> {
+        fs::create_dir_all(dir)?;
+        let tmp = dir.join(format!("{name}.tmp"));
+        fs::write(&tmp, bytes)?;
+        fs::rename(tmp, dir.join(name))
+    })();
+    if let Err(e) = result {
+        eprintln!("Could not save {name}: {e}");
+    }
+}
+
 pub fn write_json<T: Serialize>(dir: &Path, name: &str, value: &T) {
     let result = (|| -> std::io::Result<()> {
         fs::create_dir_all(dir)?;

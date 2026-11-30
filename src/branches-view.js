@@ -94,25 +94,31 @@
     frame = requestAnimationFrame(() => { frame = 0; render(); });
   }
 
-  /** Compares branches that need it, repository by repository. */
+  /** Compares branches that need it. Each request covers branches from several repositories. */
   async function compareRepos(repos, test) {
-    const jobs = repos.map((r) => ({ repo: r, list: r.branches.filter((b) => !b.isDefault && b.ahead == null && test(b)) })).filter((j) => j.list.length);
+    const jobs = repos.map((r) => ({ repo: r, branches: r.branches.filter((b) => !b.isDefault && b.ahead == null && test(b)) })).filter((j) => j.branches.length);
     if (!jobs.length) return;
-    await Core.pool(jobs, async ({ repo, list }) => {
-      try { await Core.compare(repo, list); } catch (e) { repo.compareError = message(e); }
-      scheduleRender();
+    try { await Core.compareMany(jobs); } catch (e) { for (const j of jobs) j.repo.compareError = message(e); }
+    scheduleRender();
+  }
+
+  /** Loads the branches of a few repositories, in one request when none has over 100. */
+  async function loadBatch(repos, viewer, viewerName) {
+    let results;
+    try { results = await Core.loadBranchesMany(repos); } catch (e) { results = repos.map(() => ({ error: message(e) })); }
+    repos.forEach((repo, i) => {
+      const r = results[i];
+      if (r.error) {
+        repo.error = r.error;
+      } else {
+        Object.assign(repo, r, { error: null });
+        for (const b of repo.branches) b.mine = Core.isMine(b, viewer, viewerName);
+      }
+      repo.loaded = true;
     });
   }
 
-  async function loadRepo(repo, viewer, viewerName) {
-    try {
-      Object.assign(repo, await Core.loadBranches(repo), { error: null });
-      for (const b of repo.branches) b.mine = Core.isMine(b, viewer, viewerName);
-    } catch (e) {
-      repo.error = message(e);
-    }
-    repo.loaded = true;
-  }
+  const inScope = (b) => prefs.scope === 'all' || b.mine;
 
   async function load() {
     if (loading) return;
@@ -135,15 +141,14 @@
       }
       setProgress(`Loading branches · 0 of ${next.repos.length} repositories`);
       render();
-      await Core.pool(next.repos, async (repo) => {
-        await loadRepo(repo, next.viewer, next.viewerName);
-        repo.stale = false;
-        next.done += 1;
+      await Core.pool(Core.chunks(next.repos, Core.REPOS_PER_QUERY), async (batch) => {
+        await loadBatch(batch, next.viewer, next.viewerName);
+        for (const repo of batch) repo.stale = false;
+        next.done += batch.length;
         if (data === next) setProgress(`Loading branches · ${next.done} of ${next.repos.length} repositories`);
-        try { await Core.compare(repo, repo.branches.filter((b) => !b.isDefault && (prefs.scope === 'all' || b.mine))); }
-        catch (e) { repo.compareError = message(e); }
         remap();
         scheduleRender();
+        await compareRepos(batch, inScope);
       });
       next.loadedAt = Date.now();
     } catch (e) {
@@ -160,10 +165,8 @@
   async function reloadRepos(names) {
     if (!data) return;
     const repos = data.repos.filter((r) => names.includes(r.repo));
-    await Core.pool(repos, async (repo) => {
-      await loadRepo(repo, data.viewer, data.viewerName);
-      try { await Core.compare(repo, repo.branches.filter((b) => !b.isDefault && (prefs.scope === 'all' || b.mine))); } catch { /* Shown as unknown. */ }
-    });
+    await Core.pool(Core.chunks(repos, Core.REPOS_PER_QUERY), (batch) => loadBatch(batch, data.viewer, data.viewerName));
+    await compareRepos(repos, inScope);
     remap();
     render();
   }

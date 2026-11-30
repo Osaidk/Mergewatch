@@ -20,6 +20,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 reqwest = { version = "0.12", features = ["json"] }
 tokio = { version = "1", features = ["time", "sync", "macros"] }
+# Already used by reqwest and Tauri; runs a few requests at once.
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 chrono = "0.4"
 keyring = { version = "3", features = ["windows-native", "apple-native", "sync-secret-service"] }
 
@@ -32,6 +34,8 @@ windows = { version = "0.61", features = [
   "UI_Notifications",
   "Win32_Foundation",
   "Win32_UI_Shell",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_System_SystemInformation",
 ] }
 
 [target.'cfg(not(windows))'.dependencies]

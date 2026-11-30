@@ -10,6 +10,7 @@ mod diff;
 mod engine;
 mod flaky;
 mod github;
+mod idle;
 mod merged;
 mod model;
 mod notify;
@@ -128,11 +129,14 @@ fn main() {
 
     app.run(|app, event| {
         // Closing the last window keeps the app in the tray, unless that setting is off.
-        if let RunEvent::ExitRequested { api, code: None, .. } = event {
+        if let RunEvent::ExitRequested { api, code: None, .. } = &event {
             let keep = app.try_state::<Arc<Engine>>().is_some_and(|e| e.lock().settings.close_to_tray);
             if keep {
                 api.prevent_exit();
             }
+        }
+        if let RunEvent::Exit = event {
+            store::flush();
         }
     });
 }
