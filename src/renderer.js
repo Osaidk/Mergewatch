@@ -2718,6 +2718,7 @@ function accept(s) {
   if (changed && $('switcher').open) renderSwitcher();
   // Settings such as "Show my rank" also change the analytics view.
   if (settingsChanged && view === 'analytics' && window.AnalyticsView) window.AnalyticsView.rerender();
+  else if (changed && view === 'analytics' && window.AnalyticsView) window.AnalyticsView.refreshLoad();
 }
 window.api.onState(accept);
 window.api.onPolling((p) => {

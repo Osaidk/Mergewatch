@@ -281,9 +281,15 @@ to 500 branches in each.
 The app polls GitHub. It doesn't use webhooks, so it needs no admin rights on
 your repositories, no changes to them, and no inbound network access.
 
-Each check is one GraphQL request that costs about 4 points of GitHub's
-5,000-point hourly limit, or about 7 when it includes PRs that request your
-review, plus a little more for the search for PRs you reviewed. Opening **Branches**
+Most checks are light: one GraphQL request that asks only whether each PR
+changed, for about 1 point of GitHub's 5,000-point hourly limit. A PR changed
+when its update time, merge state, review decision, draft state, latest commit,
+or check results changed. The app then fetches the full details of only those
+PRs, 25 per request, for about 1 point. Every 10 minutes, and after you save
+settings, a full check fetches every PR's details in one request, for about 9
+points when it includes PRs that request your review and PRs you reviewed. If
+your GitHub Enterprise Server is too old for light checks, every check is a full
+one. Opening **Branches**
 costs about 1 point per repository. It reads six repositories per request and
 compares up to 50 branches per request, across repositories, so 24 repositories
 take about 10 requests.
@@ -294,7 +300,7 @@ items a query can return, not by their size. Branch comparisons run
 every 10 minutes, and the merged-PR search and the release tracker every 15
 minutes, about 1 point each. Branch rules come from the REST API, which has its
 own limit, once an hour per branch, a few at a time. At the default 60-second
-interval, the app uses about 250 points per hour. Your own comments
+interval, the app uses about 150 points per hour. Your own comments
 and reviews never produce notifications. If GitHub's rate limit runs low, the
 app waits until the limit resets.
 
@@ -417,9 +423,12 @@ Shortcuts work when you're not typing in a field.
   average activity on an active day, and activity by weekday.
 - **Waiting on your review:** Includes requests to teams you belong to.
 - **API use:** One load uses about 15 to 35 requests and is cached for 6 hours.
-  Reload refreshes it, at most once a minute. **Summary**, **Commits per week**,
-  and **Where you work** use most of those requests, so hiding them saves the
-  most. **Waiting on your review** uses one request and is cached for 5 minutes.
+  Reload refreshes it, at most once a minute. The requests run a few at a time,
+  so a load takes a few seconds. **Summary**, **Commits per week**, and **Where
+  you work** use most of those requests, so hiding them saves the most. When
+  **Include pull requests that request my review** is on, **Waiting on your
+  review** uses the PRs from the app's checks and sends no request. Otherwise,
+  it uses one request and is cached for 5 minutes.
 
 ## Requirements
 

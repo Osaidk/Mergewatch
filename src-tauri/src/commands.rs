@@ -41,6 +41,8 @@ pub async fn save_settings(app: AppHandle, engine: Eng<'_>, input: Value) -> Res
         if next.features.releases && !current.features.releases {
             i.last_release_check = 0;
         }
+        // The next check is a full one, in case the host or the lists it searches changed.
+        i.last_full_check = 0;
         i.settings = next.clone();
         i.has_token = has_token;
         if host_changed {

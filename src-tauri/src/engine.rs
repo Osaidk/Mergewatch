@@ -35,6 +35,9 @@ const RULES_TTL_MS: i64 = 60 * 60 * 1000;
 /// The base branch moves without the PR changing, so "behind" is checked every 10 minutes.
 const BEHIND_TTL_MS: i64 = 10 * 60 * 1000;
 const MAX_JOB_CACHE: usize = 100;
+/// How often a check asks for every field of every PR. Between full checks, a light check asks
+/// only whether each PR changed, and fetches the full fields of the ones that did.
+const FULL_CHECK_MS: i64 = 10 * 60 * 1000;
 /// How long a token is reused before it's read again from GitHub CLI or the credential store.
 /// Reading it from GitHub CLI starts a process, which can show the busy pointer on Windows.
 const TOKEN_TTL_MS: i64 = 30 * 60 * 1000;
@@ -71,6 +74,12 @@ pub struct Inner {
     pub last_merged_search: i64,
     /// When the release tracker last ran. 0 makes the next check run it.
     pub last_release_check: i64,
+    /// When the last full check ran. 0 makes the next check a full one.
+    pub last_full_check: i64,
+    /// The server doesn't know a field the light check asks for, so every check is a full one.
+    light_unsupported: bool,
+    /// PR ID to (fingerprint, the PR's full search node), from the last check.
+    pr_nodes: HashMap<String, (String, Value)>,
     /// PR ID to (head commit, when checked, commits behind the base branch).
     behind: HashMap<String, (String, i64, i64)>,
     /// "owner/repo|branch" to (when fetched, rules).
@@ -165,6 +174,9 @@ impl Engine {
                 changing: false,
                 last_merged_search: 0,
                 last_release_check: 0,
+                last_full_check: 0,
+                light_unsupported: false,
+                pr_nodes: HashMap::new(),
                 behind: HashMap::new(),
                 rules: HashMap::new(),
                 contains: HashMap::new(),
@@ -389,7 +401,7 @@ impl Engine {
     /// One check. Returns the events to notify about now and the delay before the next check.
     async fn check(&self, s: &Settings, host: &str, mut delay: i64) -> Result<(Vec<Event>, i64), GhError> {
         let token = self.token(s).await?;
-        let mut res = github::fetch_pull_requests(host, &token, s.include_review_requests, "check").await?;
+        let mut res = self.fetch_prs(s, host, &token).await?;
         let now = now_ms();
         let mut raw = std::mem::take(&mut res.prs);
         self.add_extras(s, host, &token, &mut raw, now).await;
@@ -512,6 +524,64 @@ impl Engine {
             self.track_releases(host, &token, now).await;
         }
         Ok(result)
+    }
+
+    /// Your PRs, with every field. A full check asks for everything. A light check asks only
+    /// whether each PR changed, reuses the PRs that didn't, and fetches the rest by ID.
+    async fn fetch_prs(&self, s: &Settings, host: &str, token: &str) -> Result<github::PrList, GhError> {
+        let now = now_ms();
+        let full = {
+            let i = self.lock();
+            i.light_unsupported || now - i.last_full_check >= FULL_CHECK_MS
+        };
+        if !full {
+            match github::fetch_pr_light(host, token, s.include_review_requests, "check").await {
+                Ok(light) => return self.fill_light(host, token, light).await,
+                // An older server without the check counts gets full checks from now on.
+                Err(e) if e.message.contains("doesn't exist on type") => {
+                    eprintln!("Light checks aren't supported here: {e}");
+                    self.lock().light_unsupported = true;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        let found = github::fetch_pr_nodes(host, token, s.include_review_requests, "check").await?;
+        {
+            let mut i = self.lock();
+            i.pr_nodes = found.nodes.iter().filter_map(|(_, n)| Some((n["id"].as_str()?.to_string(), (github::fingerprint(n), n.clone())))).collect();
+            i.last_full_check = now;
+        }
+        Ok(github::build_pr_list(found))
+    }
+
+    /// Replaces each light node with the full node: the cached one when the fingerprint matches,
+    /// or a fresh one fetched by ID.
+    async fn fill_light(&self, host: &str, token: &str, light: github::PrNodes) -> Result<github::PrList, GhError> {
+        let changed: Vec<String> = {
+            let i = self.lock();
+            let mut ids: Vec<String> = light
+                .nodes
+                .iter()
+                .filter_map(|(_, n)| {
+                    let id = n["id"].as_str()?;
+                    let same = i.pr_nodes.get(id).is_some_and(|(fp, _)| *fp == github::fingerprint(n));
+                    (!same).then(|| id.to_string())
+                })
+                .collect();
+            ids.sort();
+            ids.dedup();
+            ids
+        };
+        let fetched = if changed.is_empty() { BTreeMap::new() } else { github::fetch_pr_details(host, token, &changed, "check").await? };
+        let mut i = self.lock();
+        for (id, n) in fetched {
+            i.pr_nodes.insert(id, (github::fingerprint(&n), n));
+        }
+        let open: HashSet<&str> = light.nodes.iter().filter_map(|(_, n)| n["id"].as_str()).collect();
+        i.pr_nodes.retain(|id, _| open.contains(id.as_str()));
+        // A PR that couldn't be fetched leaves the list until the next check finds it.
+        let nodes = light.nodes.iter().filter_map(|(relation, n)| Some((relation.clone(), i.pr_nodes.get(n["id"].as_str()?)?.1.clone()))).collect();
+        Ok(github::build_pr_list(github::PrNodes { nodes, ..light }))
     }
 
     /// Adds what the PR search can't return: branch rules and how far each branch is behind

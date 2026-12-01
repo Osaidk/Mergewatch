@@ -67,10 +67,34 @@
   const REVIEW_LOAD_TTL_MS = 5 * 60 * 1000;
   let reviewLoad = null;
 
+  /**
+   * Reviews waiting on you, from the PRs the app already checks, so the card sends no request.
+   * Null when the check doesn't include review requests.
+   */
+  function reviewLoadFromState(s) {
+    if (!s?.settings?.includeReviewRequests || !s.data?.lastUpdated) return null;
+    const me = String(s.data.viewer).toLowerCase();
+    const items = s.data.prs.filter((p) => p.relation === 'review-requested').map((p) => {
+      const times = p.requestedAt || {};
+      const mine = Object.entries(times).find(([who]) => who.toLowerCase() === me)?.[1];
+      const team = Object.values(times).sort().pop();
+      const name = s.people?.[p.author];
+      return {
+        id: p.id, number: p.number, title: p.title, url: p.url, isDraft: !!p.isDraft,
+        repo: p.repo, author: p.author || 'ghost', people: name ? { [p.author]: name } : {},
+        since: mine || team || p.createdAt, viaTeam: !mine && !!team
+      };
+    });
+    items.sort((a, b) => a.since.localeCompare(b.since));
+    return { total: items.length, items, at: s.data.lastUpdated };
+  }
+
   async function getReviewLoad(force) {
     const s = state();
     const viewer = s?.data?.viewer;
     if (!viewer) return { error: 'Pull requests have not loaded yet. Try again in a moment.' };
+    const local = reviewLoadFromState(s);
+    if (local) return local;
     const key = `${normalizeHost(s.settings.host)}|${viewer}`;
     const fresh = reviewLoad?.key === key && Date.now() - reviewLoad.at < (force ? MIN_REFRESH_MS : REVIEW_LOAD_TTL_MS);
     if (fresh) return reviewLoad.result;

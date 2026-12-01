@@ -257,39 +257,53 @@
     const since = new Date(now - days * DAY).toISOString().slice(0, 10);
     let requests = 0;
 
-    onProgress('Loading pull requests');
-    const authored = await github().fetchAuthoredPrs({ since });
-    requests += authored.pages;
-    onProgress('Loading reviews');
-    const reviewed = await github().fetchReviewedPrs({ login: viewer, since });
-    requests += reviewed.pages;
+    // Your commit days don't depend on the rest, so they load alongside it.
+    const commitsJob = want.commitDays
+      ? github().fetchCommitDates({ login: viewer, since }).then((r) => ({ r }), (e) => ({ e }))
+      : null;
 
-    // Per-repo statistics are the most requests, so they load only when a visible block uses them.
+    onProgress('Loading pull requests and reviews');
+    const [authored, reviewed] = await Promise.all([
+      github().fetchAuthoredPrs({ since }),
+      github().fetchReviewedPrs({ login: viewer, since })
+    ]);
+    requests += authored.pages + reviewed.pages;
+
+    // Per-repo statistics are the most requests, so they load only when a visible block uses
+    // them, a few at a time. GitHub often computes them on the first request, and each retry
+    // waits, so running them together saves most of the wait.
     const repos = want.stats ? pickStatsRepos(authored.nodes, reviewed.nodes) : [];
     const stats = {};
-    for (const [i, repo] of repos.entries()) {
-      onProgress(`Loading commit stats (${i + 1} of ${repos.length})`);
+    let done = 0;
+    let rateLimited = null;
+    if (repos.length) onProgress(`Loading commit stats (0 of ${repos.length})`);
+    await pool(repos, STATS_AT_ONCE, async (repo) => {
+      if (rateLimited) return;
       try {
         stats[repo] = await github().fetchContributorStats({ repo });
         requests += stats[repo].attempts || 1;
       } catch (e) {
-        if (e.retryAt) throw e;
+        if (e.retryAt) { rateLimited = e; return; }
         stats[repo] = { status: 'unavailable', error: e.message };
         requests += 1;
       }
-    }
+      done += 1;
+      onProgress(`Loading commit stats (${done} of ${repos.length})`);
+    });
+    if (rateLimited) throw rateLimited;
 
     // Daily commits for the heatmap. Contributor stats only have weekly totals.
     let commits = null;
-    if (want.commitDays) {
+    if (commitsJob) {
       onProgress('Loading commit days');
-      try {
-        commits = await github().fetchCommitDates({ login: viewer, since });
-        requests += commits.pages;
-        if (commits.unavailable) commits = null;
-      } catch (e) {
+      const { r, e } = await commitsJob;
+      if (e) {
         if (e.retryAt) throw e;
         requests += 1;
+      } else {
+        commits = r;
+        requests += commits.pages;
+        if (commits.unavailable) commits = null;
       }
     }
 
@@ -300,6 +314,18 @@
       commitDates: commits ? commits.dates : null, commitDatesTruncated: !!commits?.truncated
     });
     return { ...result, generatedAt: new Date(now).toISOString(), requests, loaded: want };
+  }
+
+  /** Repositories whose statistics load at once. */
+  const STATS_AT_ONCE = 4;
+
+  /** Runs job on each item, at most size at a time. */
+  async function pool(items, size, job) {
+    let next = 0;
+    const worker = async () => {
+      while (next < items.length) await job(items[next++]);
+    };
+    await Promise.all(Array.from({ length: Math.min(size, items.length) }, worker));
   }
 
   const api = { compute, load, pickStatsRepos, weekStart, median, roundsSummary, SIZES };

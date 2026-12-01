@@ -590,7 +590,7 @@
     const items = reviewLoad.items || [];
     sub.textContent = items.length
       ? `${num.format(reviewLoad.total)} waiting · oldest ${ago(items[0].since).replace(' ago', '')}`
-      : 'Updated every 5 minutes';
+      : (current?.settings?.includeReviewRequests ? 'Updated with each check' : 'Updated every 5 minutes');
     if (!items.length) {
       list.replaceChildren(el('li', { class: 'dim', text: 'Nothing is waiting on your review.' }));
       return;
@@ -999,10 +999,14 @@
       syncLayout();
       if (!result || result.days !== days) load(false);
       else render();
-      // Reviews waiting on you have their own 5-minute cache in the main process.
+      // Reviews waiting on you come from the app's PRs, or from a search cached for 5 minutes.
       if (isVisible('load')) fetchReviewLoad(false);
     },
     rerender: render,
+    /** Updates Reviews waiting on you after a check changed the PRs. */
+    refreshLoad() {
+      if (isVisible('load')) fetchReviewLoad(false);
+    },
     renderStatus,
     /** Turns Customize mode on or off. */
     toggleCustomize: () => setEditing(!editing),

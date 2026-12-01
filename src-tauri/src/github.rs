@@ -246,7 +246,7 @@ fn pr_fields() -> String {
     timelineItems(itemTypes: [REVIEW_REQUESTED_EVENT], last: 20) {{ nodes {{ ... on ReviewRequestedEvent {{
       createdAt actor {{ login }} requestedReviewer {{ ... on User {{ login }} ... on Team {{ teamName: name }} }}
     }} }} }}
-    commits(last: 1) {{ nodes {{ commit {{ oid committedDate messageHeadline author {{ name user {{ login }} }} statusCheckRollup {{ state contexts(first: 30) {{ nodes {{
+    commits(last: 1) {{ nodes {{ commit {{ oid committedDate messageHeadline author {{ name user {{ login }} }} statusCheckRollup {{ state {COUNTS} contexts(first: 30) {{ nodes {{
       __typename
       ... on CheckRun {{ name conclusion status detailsUrl databaseId }}
       ... on StatusContext {{ context state targetUrl }}
@@ -255,8 +255,21 @@ fn pr_fields() -> String {
     )
 }
 
-fn pr_query() -> String {
-    let fields = pr_fields();
+/// How many checks on the latest commit are in each state. Asked for by both the full and the
+/// light query, so a check that finishes changes the fingerprint even when the overall state
+/// doesn't.
+const COUNTS: &str = "counts: contexts { checkRunCountsByState { state count } statusContextCountsByState { state count } }";
+
+/// The fields that tell whether a PR changed. A check asks only for these, then for the full
+/// fields of the PRs whose fingerprint changed.
+const LIGHT_FIELDS: &str = r#"
+  ... on PullRequest {
+    id updatedAt mergeable mergeStateStatus reviewDecision isDraft
+    commits(last: 1) { nodes { commit { oid statusCheckRollup { state COUNTS } } } }
+  }"#;
+
+/// The three PR searches, each asking for `fields`.
+fn search_query(fields: &str) -> String {
     format!(
         r#"
 query($mine: String!, $review: String!, $reviewed: String!, $withReview: Boolean!) {{
@@ -267,6 +280,14 @@ query($mine: String!, $review: String!, $reviewed: String!, $withReview: Boolean
   reviewed: search(query: $reviewed, type: ISSUE, first: 30) @include(if: $withReview) {{ nodes {{ {fields} }} }}
 }}"#
     )
+}
+
+fn pr_query() -> String {
+    search_query(&pr_fields())
+}
+
+fn light_query() -> String {
+    search_query(&LIGHT_FIELDS.replace("COUNTS", COUNTS))
 }
 
 const STATE_QUERY: &str = r#"
@@ -601,35 +622,117 @@ pub struct PrList {
     pub people: BTreeMap<String, String>,
 }
 
-/// Your open PRs. When review requests are on, also PRs that request your review, and other
-/// people's open PRs you reviewed, so they stay in the list after your review until they close.
-pub async fn fetch_pull_requests(host: &str, token: &str, include_review_requests: bool, purpose: &str) -> Result<PrList, GhError> {
-    let data = graphql(host, token, &pr_query(), json!({
+/// Search results before they become PRs: who you are, the points left, and each PR's node with
+/// its relation, in list order: your PRs, then review requests, then PRs you reviewed. A PR can
+/// be in more than one list.
+pub struct PrNodes {
+    pub viewer: String,
+    pub viewer_name: String,
+    pub rate_limit: Option<Value>,
+    pub nodes: Vec<(String, Value)>,
+}
+
+async fn search_prs(host: &str, token: &str, query: &str, include_review_requests: bool, purpose: &str) -> Result<PrNodes, GhError> {
+    let data = graphql(host, token, query, json!({
         "mine": "is:pr is:open author:@me archived:false sort:updated-desc",
         "review": "is:pr is:open review-requested:@me archived:false sort:updated-desc",
         "reviewed": "is:pr is:open reviewed-by:@me -author:@me archived:false sort:updated-desc",
         "withReview": include_review_requests,
     }), purpose, false).await?;
-    let mut prs: Vec<Pr> = Vec::new();
-    // A PR in more than one list keeps the first: a new request after your review counts as a request.
+    let mut nodes = Vec::new();
     for (list, relation) in [("mine", "author"), ("review", "review-requested"), ("reviewed", "reviewed")] {
         for n in data[list]["nodes"].as_array().into_iter().flatten() {
-            if n["id"].as_str().is_some_and(|id| !prs.iter().any(|p| p.id == id)) {
-                prs.push(normalize_pr(n, relation));
+            if n["id"].is_string() {
+                nodes.push((relation.to_string(), n.clone()));
             }
         }
     }
+    Ok(PrNodes {
+        viewer: s(&data["viewer"]["login"]),
+        viewer_name: s(&data["viewer"]["name"]),
+        rate_limit: (!data["rateLimit"].is_null()).then(|| data["rateLimit"].clone()),
+        nodes,
+    })
+}
+
+/// Your open PRs with every field. When review requests are on, also PRs that request your
+/// review, and other people's open PRs you reviewed, so they stay in the list after your review
+/// until they close.
+pub async fn fetch_pr_nodes(host: &str, token: &str, include_review_requests: bool, purpose: &str) -> Result<PrNodes, GhError> {
+    search_prs(host, token, &pr_query(), include_review_requests, purpose).await
+}
+
+/// The same searches as fetch_pr_nodes, with only the fields that fingerprint() reads. It costs
+/// about 1 point instead of about 9.
+pub async fn fetch_pr_light(host: &str, token: &str, include_review_requests: bool, purpose: &str) -> Result<PrNodes, GhError> {
+    search_prs(host, token, &light_query(), include_review_requests, purpose).await
+}
+
+/// Every field of some PRs, by ID, 25 per request.
+pub async fn fetch_pr_details(host: &str, token: &str, ids: &[String], purpose: &str) -> Result<BTreeMap<String, Value>, GhError> {
+    let query = format!("query($ids: [ID!]!) {{ nodes(ids: $ids) {{ {} }} }}", pr_fields());
+    let mut out = BTreeMap::new();
+    for chunk in ids.chunks(25) {
+        let data = graphql(host, token, &query, json!({ "ids": chunk }), purpose, false).await?;
+        for n in data["nodes"].as_array().into_iter().flatten() {
+            if let Some(id) = n["id"].as_str() {
+                out.insert(id.to_string(), n.clone());
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// What changes when a PR does: its update time, merge state, review decision, draft state,
+/// latest commit, and how many of its checks are in each state. Works on light and full nodes.
+pub fn fingerprint(n: &Value) -> String {
+    let commit = &n["commits"]["nodes"][0]["commit"];
+    let rollup = &commit["statusCheckRollup"];
+    let mut counts = Vec::new();
+    for kind in ["checkRunCountsByState", "statusContextCountsByState"] {
+        for c in rollup["counts"][kind].as_array().into_iter().flatten() {
+            let count = c["count"].as_i64().unwrap_or(0);
+            if count > 0 {
+                counts.push(format!("{}={count}", s(&c["state"])));
+            }
+        }
+    }
+    counts.sort();
+    [
+        s(&n["updatedAt"]),
+        s(&n["mergeable"]),
+        s(&n["mergeStateStatus"]),
+        s(&n["reviewDecision"]),
+        n["isDraft"].as_bool().unwrap_or(false).to_string(),
+        s(&commit["oid"]),
+        s(&rollup["state"]),
+        counts.join(","),
+    ]
+    .join("|")
+}
+
+/// Turns full nodes into PRs. A PR in more than one list keeps the first: a new request after
+/// your review counts as a request.
+pub fn build_pr_list(found: PrNodes) -> PrList {
+    let mut prs: Vec<Pr> = Vec::new();
+    for (relation, n) in &found.nodes {
+        if n["id"].as_str().is_some_and(|id| !prs.iter().any(|p| p.id == id)) {
+            prs.push(normalize_pr(n, relation));
+        }
+    }
     let mut people = BTreeMap::new();
-    let viewer = s(&data["viewer"]["login"]);
-    let viewer_name = s(&data["viewer"]["name"]);
-    if !viewer_name.is_empty() {
-        people.insert(viewer.clone(), viewer_name.clone());
+    if !found.viewer_name.is_empty() {
+        people.insert(found.viewer.clone(), found.viewer_name.clone());
     }
     for p in &prs {
         people.extend(p.people.clone());
     }
-    let rate_limit = (!data["rateLimit"].is_null()).then(|| data["rateLimit"].clone());
-    Ok(PrList { viewer, viewer_name, rate_limit, prs, people })
+    PrList { viewer: found.viewer, viewer_name: found.viewer_name, rate_limit: found.rate_limit, prs, people }
+}
+
+/// Your open PRs with every field, in one request.
+pub async fn fetch_pull_requests(host: &str, token: &str, include_review_requests: bool, purpose: &str) -> Result<PrList, GhError> {
+    Ok(build_pr_list(fetch_pr_nodes(host, token, include_review_requests, purpose).await?))
 }
 
 /// Looks up PRs that left the open list, to tell merged from closed.
@@ -1016,6 +1119,56 @@ pub async fn contains_commit(host: &str, token: &str, repo: &str, commit: &str, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn light_node(updated: &str, counts: Value) -> Value {
+        json!({
+            "id": "PR_1", "updatedAt": updated, "mergeable": "MERGEABLE", "mergeStateStatus": "BLOCKED",
+            "reviewDecision": "REVIEW_REQUIRED", "isDraft": false,
+            "commits": { "nodes": [{ "commit": { "oid": "abc", "statusCheckRollup": { "state": "PENDING", "counts": counts } } }] }
+        })
+    }
+
+    #[test]
+    fn fingerprint_changes_when_a_check_finishes() {
+        let pending = json!({ "checkRunCountsByState": [{ "state": "SUCCESS", "count": 1 }, { "state": "IN_PROGRESS", "count": 1 }, { "state": "FAILURE", "count": 0 }] });
+        let finished = json!({ "checkRunCountsByState": [{ "state": "SUCCESS", "count": 2 }, { "state": "IN_PROGRESS", "count": 0 }] });
+        let a = fingerprint(&light_node("2026-12-01T10:00:00Z", pending.clone()));
+        // Zero counts don't matter, so a light node and a full node with more states match.
+        assert_eq!(a, fingerprint(&light_node("2026-12-01T10:00:00Z", json!({ "checkRunCountsByState": [{ "state": "IN_PROGRESS", "count": 1 }, { "state": "SUCCESS", "count": 1 }] }))));
+        assert!(a.ends_with("IN_PROGRESS=1,SUCCESS=1"));
+        assert_ne!(a, fingerprint(&light_node("2026-12-01T10:00:00Z", finished)));
+        assert_ne!(a, fingerprint(&light_node("2026-12-01T10:05:00Z", pending)));
+        // A PR without checks still has a fingerprint.
+        assert!(fingerprint(&json!({ "id": "PR_2", "updatedAt": "x" })).starts_with("x|"));
+    }
+
+    #[test]
+    fn build_pr_list_keeps_the_first_list_for_each_pr() {
+        let node = |id: &str, title: &str| json!({ "id": id, "number": 1, "title": title, "author": { "login": "ana", "name": "Ana" } });
+        let found = PrNodes {
+            viewer: "me".into(),
+            viewer_name: "Me".into(),
+            rate_limit: None,
+            nodes: vec![
+                ("author".into(), node("A", "Mine")),
+                ("review-requested".into(), node("B", "Asked")),
+                ("reviewed".into(), node("B", "Asked")),
+                ("reviewed".into(), node("C", "Reviewed")),
+            ],
+        };
+        let list = build_pr_list(found);
+        let got: Vec<(&str, &str)> = list.prs.iter().map(|p| (p.id.as_str(), p.relation.as_str())).collect();
+        assert_eq!(got, vec![("A", "author"), ("B", "review-requested"), ("C", "reviewed")]);
+        assert_eq!(list.people.get("me").map(String::as_str), Some("Me"));
+        assert_eq!(list.people.get("ana").map(String::as_str), Some("Ana"));
+    }
+
+    #[test]
+    fn light_and_full_queries_ask_for_the_same_check_counts() {
+        assert!(light_query().contains(COUNTS));
+        assert!(pr_query().contains(COUNTS));
+        assert!(!light_query().contains("comments"));
+    }
 
     #[test]
     fn host_handling() {
