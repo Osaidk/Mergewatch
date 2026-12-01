@@ -1,10 +1,34 @@
 # Mergewatch
 
+[![MIT license](https://img.shields.io/github/license/Osaidk/MergeWatch)](LICENSE)
+[![Runs on Windows, macOS, and Linux](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-blue)](#requirements)
+[![Built with Tauri 2](https://img.shields.io/badge/Tauri-2-24C8DB?logo=tauri&logoColor=white)](https://tauri.app/)
+[![Last commit](https://img.shields.io/github/last-commit/Osaidk/MergeWatch)](https://github.com/Osaidk/MergeWatch/commits/main)
+
 Mergewatch is a desktop app that shows your open GitHub pull requests in one
 window and notifies you when someone comments, requests changes, approves, or
 merges. It works with github.com and GitHub Enterprise Server, and it runs on
 Windows, macOS, and Linux. It's built with [Tauri](https://tauri.app/): a Rust
 engine and a small web view window, in a 1.8 MB installer.
+
+## Screenshots
+
+The following screenshots use made-up data.
+
+**Pull requests:** Your PRs and the reviews waiting on you, with CI results,
+who each PR waits on, and recent activity.
+
+![The Pull requests view, with five of your PRs, three PRs to review, and the Activity panel](docs/screenshots/pull-requests.png)
+
+**Branches:** Your branches in each repository, whether each one is merged, and
+a way to prune many at once. Shown in the light theme.
+
+![The Branches view, with branches grouped into blocks by repository](docs/screenshots/branches.png)
+
+**Analytics:** Your commits, pull requests, and review times over 30 days, 90
+days, or a year.
+
+![The Analytics view, with totals, weekly charts, and review times](docs/screenshots/analytics.png)
 
 ## Install
 
@@ -66,7 +90,7 @@ show a warning the first time someone opens the app.
   thread. **Ctrl+Enter** sends the reply.
 - **Copy:** The menu copies the PR's link, its branch name, or a command that
   checks out the branch.
-- **Branches:** A fourth view lists your branches across repositories, grouped
+- **Branches:** A third view lists your branches across repositories, grouped
   by repository or by feature, with their commits. Prune many at once, and
   restore them for 30 days. For details, see [Branches](#branches).
 - **PRs you reviewed:** After you comment, request changes, or approve, someone
@@ -119,7 +143,7 @@ show a warning the first time someone opens the app.
 - **Names:** People show by their GitHub profile name when they have one.
 - **Side panel:** A scrolling column next to the PR list. See
   [Side panel](#side-panel).
-- **Analytics:** A second view with your commits, PRs opened and merged,
+- **Analytics:** A fourth view with your commits, PRs opened and merged,
   reviews given, and median times to first review and to merge, for 30 days,
   90 days, or 1 year. It has weekly charts, review times by week, size against
   time to merge, an activity calendar, rounds of changes, reviews waiting on
@@ -179,7 +203,7 @@ in **Settings** > **Features**. One extra, the release tracker, starts off.
   branch that is behind its base shows how many commits behind it is, and
   **Update branch** merges the base into it on GitHub, like the button on the PR
   page. Mergewatch compares branches every 10 minutes and after each push.
-- **Comments:** A third view, **Comments**, has two modes:
+- **Comments:** A second view, **Comments**, has two modes:
   - **Unresolved threads:** The unresolved review threads on your PRs, each
     with the file and line, the first comment, and every reply. A thread with
     more than three replies shows the latest one until you select **Show
@@ -358,7 +382,7 @@ Shortcuts work when you're not typing in a field.
 
 | Key | Action |
 |---|---|
-| **1**, **2**, **3**, **4** | Show **Pull requests**, **Analytics**, **Comments**, or **Branches** |
+| **1**, **2**, **3**, **4** | Show **Pull requests**, **Comments**, **Branches**, or **Analytics** |
 | **Ctrl+K** | Open the quick switcher. Your shortcut in **Settings**, by default **Ctrl+Shift+Alt+M**, opens it from any app. |
 | **R** | Refresh, or load branches again in **Branches** |
 | **/** | Search pull requests |
@@ -620,6 +644,13 @@ Windows 11 on 2026-11-18 with the same account and PRs:
 Memory is the private working set, which Task Manager shows, for the app and
 all its processes.
 
+## Contributing
+
+Bug reports, ideas, and pull requests are welcome. For how to set up the
+project and send a change, see [CONTRIBUTING.md](CONTRIBUTING.md). Everyone
+who takes part follows the [code of conduct](CODE_OF_CONDUCT.md). To report a
+security problem privately, see the [security policy](SECURITY.md).
+
 ## License
 
-MIT
+Mergewatch is released under the [MIT license](LICENSE).

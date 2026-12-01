@@ -1,0 +1,54 @@
+name: Bug report
+description: Something in Mergewatch doesn't work as expected.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug. To report a security problem, don't use this form. Follow the security policy instead.
+        Please leave out tokens, private repository names, and other private data.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you saw, and what you expected to see instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open the Branches view.
+        2. Select a branch.
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Mergewatch version
+      placeholder: 0.1.0
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Windows
+        - macOS
+        - Linux
+    validations:
+      required: true
+  - type: dropdown
+    id: host
+    attributes:
+      label: GitHub host
+      options:
+        - github.com
+        - GitHub Enterprise Server
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error messages or logs
+      description: Optional. Any error the app showed, or output from running it with MW_LOG_REQUESTS=1.
+      render: text

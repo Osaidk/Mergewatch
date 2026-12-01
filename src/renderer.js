@@ -2664,9 +2664,9 @@ document.addEventListener('keydown', (e) => {
   const pr = selectedPr();
   switch (e.key) {
     case '1': setView('prs'); break;
-    case '2': setView('analytics'); break;
-    case '3': if (feature('threads')) setView('comments'); break;
-    case '4': setView('branches'); break;
+    case '2': if (feature('threads')) setView('comments'); break;
+    case '3': setView('branches'); break;
+    case '4': setView('analytics'); break;
     case 'r': case 'R':
       if (view === 'analytics') document.getElementById('an-refresh').click();
       else if (view === 'branches') window.BranchesView?.reload();
